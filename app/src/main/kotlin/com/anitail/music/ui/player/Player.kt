@@ -60,7 +60,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.rememberSliderState
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -72,6 +72,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -2243,16 +2244,29 @@ private fun PlayerSeekBarSection(
             Modifier
         }
 
+    val currentOnSliderPositionChange by rememberUpdatedState(onSliderPositionChange)
+    val currentOnSeekCommit by rememberUpdatedState(onSeekCommit)
+    val pendingSeekPosition = remember { arrayOf<Long?>(null) }
+
+    val handleValueChange: (Float) -> Unit = { newValue ->
+        val targetPos = newValue.toLong()
+        pendingSeekPosition[0] = targetPos
+        currentOnSliderPositionChange(targetPos)
+    }
+    val handleValueChangeFinished: (Boolean) -> Unit = { sendJam ->
+        val targetPos = pendingSeekPosition[0] ?: sliderPosition
+        pendingSeekPosition[0] = null
+        targetPos?.let { currentOnSeekCommit(it, sendJam) }
+        currentOnSliderPositionChange(null)
+    }
+
     when (sliderStyle) {
         SliderStyle.DEFAULT -> {
             Slider(
                 value = (sliderPosition ?: position).toFloat(),
                 valueRange = 0f..(if (duration == C.TIME_UNSET || duration <= 0L) 1f else duration.toFloat()),
-                onValueChange = { onSliderPositionChange(it.toLong()) },
-                onValueChangeFinished = {
-                    sliderPosition?.let { onSeekCommit(it, true) }
-                    onSliderPositionChange(null)
-                },
+                onValueChange = handleValueChange,
+                onValueChangeFinished = { handleValueChangeFinished(true) },
                 colors = PlayerSliderColors.defaultSliderColors(textButtonColor),
                 modifier =
                     Modifier
@@ -2265,11 +2279,8 @@ private fun PlayerSeekBarSection(
             WavySlider(
                 value = (sliderPosition ?: position).toFloat(),
                 valueRange = 0f..(if (duration == C.TIME_UNSET || duration <= 0L) 1f else duration.toFloat()),
-                onValueChange = { onSliderPositionChange(it.toLong()) },
-                onValueChangeFinished = {
-                    sliderPosition?.let { onSeekCommit(it, true) }
-                    onSliderPositionChange(null)
-                },
+                onValueChange = handleValueChange,
+                onValueChangeFinished = { handleValueChangeFinished(true) },
                 colors = PlayerSliderColors.squigglySliderColors(textButtonColor),
                 isPlaying = isPlaying,
                 modifier =
@@ -2283,18 +2294,17 @@ private fun PlayerSeekBarSection(
             val range = 0f..(if (duration == C.TIME_UNSET || duration <= 0L) 1f else duration.toFloat())
             val currentValue = (sliderPosition ?: position).toFloat().coerceIn(range.start, range.endInclusive)
             val sliderState =
-                rememberSliderState(
-                    value = currentValue,
-                    trackRange = range,
-                )
+                remember(range) {
+                    SliderState(
+                        value = currentValue,
+                        trackRange = range,
+                    )
+                }
             sliderState.value = currentValue
             Slider(
                 state = sliderState,
-                onValueChange = { onSliderPositionChange(it.toLong()) },
-                onValueChangeFinished = {
-                    sliderPosition?.let { onSeekCommit(it, false) }
-                    onSliderPositionChange(null)
-                },
+                onValueChange = handleValueChange,
+                onValueChangeFinished = { handleValueChangeFinished(false) },
                 thumb = { Spacer(modifier = Modifier.size(0.dp)) },
                 track = { currentSliderState ->
                     PlayerSliderTrack(
