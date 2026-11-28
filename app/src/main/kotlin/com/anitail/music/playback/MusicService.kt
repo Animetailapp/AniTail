@@ -769,9 +769,9 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
             }
         registerReceiver(screenStateReceiver, screenStateFilter)
 
+        discordRpcEnabled = dataStore.get(EnableDiscordRPCKey, true)
         dataStore.data
             .map { it[EnableDiscordRPCKey] ?: true }
-            .debounce(300)
             .distinctUntilChanged()
             .collect(scope) { enabled ->
                 Timber.tag("DiscordSvc").i("RPC toggle: enabled=%s, isReady=%s, hasToken=%s",
@@ -3422,6 +3422,11 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   private suspend fun updateDiscordRPC(song: Song) {
       if (!discordRpcEnabled) return
       if (!DiscordRpcManager.isReady()) {
+          if (!DiscordRpcManager.isInitialized()) {
+              withContext(Dispatchers.IO) {
+                  DiscordRpcManager.init(this@MusicService)
+              }
+          }
           if (DiscordRpcManager.getAccessToken() != null) {
               DiscordRpcManager.ensureConnected()
           }

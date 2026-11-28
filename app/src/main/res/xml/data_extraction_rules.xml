@@ -14,6 +14,9 @@
         <exclude
             domain="database"
             path="exoplayer_internal.db" />
+        <exclude
+            domain="sharedpref"
+            path="discord_token.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude
@@ -25,5 +28,8 @@
         <exclude
             domain="database"
             path="exoplayer_internal.db" />
+        <exclude
+            domain="sharedpref"
+            path="discord_token.xml" />
     </device-transfer>
 </data-extraction-rules>

@@ -15,6 +15,7 @@ data class DiscordOAuthTokens(
 object DiscordTokenPolicy {
     const val PROACTIVE_REFRESH_MARGIN_MS = 24L * 60L * 60L * 1000L
     const val REFRESH_FAILURE_COOLDOWN_MS = 30_000L
+    const val CONNECT_TIMEOUT_MS = 15_000L
 
     fun parseTokenResponse(rawJson: String): DiscordOAuthTokens? {
         if (rawJson.isBlank()) return null
@@ -41,5 +42,11 @@ object DiscordTokenPolicy {
 
     fun isGatewayAuthFailure(statusCode: Int, errorCode: Int, errorDetail: Int): Boolean =
         statusCode == 0 && (errorDetail == 4004 || errorDetail == 401)
+
+    fun isConnectAttemptStale(
+        nowMillis: Long,
+        startedAtMillis: Long,
+        timeoutMs: Long = CONNECT_TIMEOUT_MS,
+    ): Boolean = startedAtMillis <= 0L || nowMillis - startedAtMillis >= timeoutMs
 }
 

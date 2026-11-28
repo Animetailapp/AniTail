@@ -87,5 +87,26 @@ class DiscordTokenPolicyTest {
         assertFalse(DiscordTokenPolicy.isGatewayAuthFailure(statusCode = 0, errorCode = 2, errorDetail = 1000))
         assertFalse(DiscordTokenPolicy.isGatewayAuthFailure(statusCode = 4, errorCode = 2, errorDetail = 4004))
     }
+
+    @Test
+    fun `isConnectAttemptStale detects unstarted or timed out attempts`() {
+        val startedAt = 1_700_000_000_000L
+
+        assertTrue(DiscordTokenPolicy.isConnectAttemptStale(startedAt, 0L))
+        assertTrue(DiscordTokenPolicy.isConnectAttemptStale(startedAt, -1L))
+        assertFalse(DiscordTokenPolicy.isConnectAttemptStale(startedAt + 5_000L, startedAt))
+        assertFalse(
+            DiscordTokenPolicy.isConnectAttemptStale(
+                startedAt + DiscordTokenPolicy.CONNECT_TIMEOUT_MS - 1L,
+                startedAt,
+            ),
+        )
+        assertTrue(
+            DiscordTokenPolicy.isConnectAttemptStale(
+                startedAt + DiscordTokenPolicy.CONNECT_TIMEOUT_MS,
+                startedAt,
+            ),
+        )
+    }
 }
 

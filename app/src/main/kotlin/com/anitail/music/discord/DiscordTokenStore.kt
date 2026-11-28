@@ -1,10 +1,12 @@
 package com.anitail.music.discord
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 import kotlinx.coroutines.CompletableDeferred
 import timber.log.Timber
+import java.security.KeyStore
 
 object DiscordTokenStore {
     private const val PREFS_NAME = "discord_token"
@@ -13,28 +15,59 @@ object DiscordTokenStore {
     private const val EXPIRES_AT_KEY = "expires_at"
 
     @Volatile
-    private var prefs: EncryptedSharedPreferences? = null
+    private var prefs: SharedPreferences? = null
 
-    private val initDeferred = CompletableDeferred<Unit>()
+    @Volatile
+    private var initDeferred = CompletableDeferred<Unit>()
+
+    private fun createEncryptedPrefs(appCtx: Context): SharedPreferences {
+        val masterKey = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+        return EncryptedSharedPreferences.create(
+            PREFS_NAME,
+            masterKey,
+            appCtx,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+        )
+    }
 
     fun init(context: Context) {
-        if (prefs != null) return
+        if (prefs != null) {
+            initDeferred.complete(Unit)
+            return
+        }
+        val appCtx = context.applicationContext
         synchronized(this) {
-            if (prefs != null) return
-            try {
-                val masterKey = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
-                prefs = EncryptedSharedPreferences.create(
-                    PREFS_NAME,
-                    masterKey,
-                    context,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-                ) as EncryptedSharedPreferences
+            if (prefs != null) {
                 initDeferred.complete(Unit)
-            } catch (e: Exception) {
-                Timber.e(e, "DiscordTokenStore init failed")
-                initDeferred.completeExceptionally(e)
+                return
             }
+            if (initDeferred.isCompleted) {
+                initDeferred = CompletableDeferred()
+            }
+            val resolvedPrefs =
+                try {
+                    createEncryptedPrefs(appCtx)
+                } catch (e: Exception) {
+                    Timber.w(e, "DiscordTokenStore: encrypted prefs init failed, resetting corrupted keystore/prefs")
+                    runCatching { appCtx.deleteSharedPreferences(PREFS_NAME) }
+                    runCatching {
+                        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+                        keyStore.load(null)
+                        keyStore.deleteEntry(MasterKeys.AES256_GCM_SPEC.keystoreAlias)
+                    }
+                    try {
+                        createEncryptedPrefs(appCtx)
+                    } catch (retryError: Exception) {
+                        Timber.e(
+                            retryError,
+                            "DiscordTokenStore: encrypted prefs retry failed, falling back to private SharedPreferences",
+                        )
+                        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    }
+                }
+            prefs = resolvedPrefs
+            initDeferred.complete(Unit)
         }
     }
 
@@ -53,7 +86,7 @@ object DiscordTokenStore {
     }
 
     fun store(token: String) {
-        prefs?.edit()?.putString(TOKEN_KEY, token)?.apply()
+        prefs?.edit()?.putString(TOKEN_KEY, token)?.commit()
     }
 
     fun storeTokens(accessToken: String, refreshToken: String?, expiresAtMillis: Long) {
@@ -65,17 +98,17 @@ object DiscordTokenStore {
             if (expiresAtMillis > 0L) {
                 putLong(EXPIRES_AT_KEY, expiresAtMillis)
             }
-        }?.apply()
+        }?.commit()
     }
 
     fun storeRefreshToken(refreshToken: String) {
         if (refreshToken.isBlank()) return
-        prefs?.edit()?.putString(REFRESH_TOKEN_KEY, refreshToken)?.apply()
+        prefs?.edit()?.putString(REFRESH_TOKEN_KEY, refreshToken)?.commit()
     }
 
     fun storeExpiresAt(expiresAtMillis: Long) {
         if (expiresAtMillis <= 0L) return
-        prefs?.edit()?.putLong(EXPIRES_AT_KEY, expiresAtMillis)?.apply()
+        prefs?.edit()?.putLong(EXPIRES_AT_KEY, expiresAtMillis)?.commit()
     }
 
     fun retrieve(): String? = prefs?.getString(TOKEN_KEY, null)
@@ -93,6 +126,6 @@ object DiscordTokenStore {
             remove(TOKEN_KEY)
             remove(REFRESH_TOKEN_KEY)
             remove(EXPIRES_AT_KEY)
-        }?.apply()
+        }?.commit()
     }
 }
