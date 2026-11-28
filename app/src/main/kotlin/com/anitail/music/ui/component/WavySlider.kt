@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,14 +88,17 @@ fun WavySlider(
         .fillMaxWidth()
         .height(containerHeight)
 
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
+
     val interactiveModifier = if (enabled) {
         baseModifier
             .pointerInput(valueRange) {
                 detectTapGestures { offset ->
                     val newValue = (offset.x / size.width).coerceIn(0f, 1f)
                     val mappedValue = valueRange.start + newValue * (valueRange.endInclusive - valueRange.start)
-                    onValueChange(mappedValue)
-                    onValueChangeFinished?.invoke()
+                    currentOnValueChange(mappedValue)
+                    currentOnValueChangeFinished?.invoke()
                 }
             }
             .pointerInput(valueRange) {
@@ -103,11 +107,11 @@ fun WavySlider(
                         isDragging = true
                         dragValue = (offset.x / size.width).coerceIn(0f, 1f)
                         val mappedValue = valueRange.start + dragValue * (valueRange.endInclusive - valueRange.start)
-                        onValueChange(mappedValue)
+                        currentOnValueChange(mappedValue)
                     },
                     onDragEnd = {
                         isDragging = false
-                        onValueChangeFinished?.invoke()
+                        currentOnValueChangeFinished?.invoke()
                     },
                     onDragCancel = {
                         isDragging = false
@@ -115,7 +119,7 @@ fun WavySlider(
                     onHorizontalDrag = { _, dragAmount ->
                         dragValue = (dragValue + dragAmount / size.width).coerceIn(0f, 1f)
                         val mappedValue = valueRange.start + dragValue * (valueRange.endInclusive - valueRange.start)
-                        onValueChange(mappedValue)
+                        currentOnValueChange(mappedValue)
                     }
                 )
             }
