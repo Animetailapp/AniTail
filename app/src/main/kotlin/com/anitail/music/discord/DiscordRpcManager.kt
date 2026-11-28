@@ -53,7 +53,9 @@ object DiscordRpcManager {
     @Volatile private var refreshToken: String? = null
     @Volatile private var expiresAtMillis: Long = 0L
     @Volatile private var lastRefreshFailureAt: Long = 0L
+    @Volatile private var authorizingStartedAtMillis: Long = 0L
     private val refreshLock = Any()
+    private val initLock = Any()
 
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -107,10 +109,16 @@ object DiscordRpcManager {
             )
             _ready = ready
             _authorized = authorized
-            _connectionStatus.value = when {
+            val newStatus = when {
                 ready && authorized -> Status.Connected
                 statusCode == 0 || (!ready && !authorized) -> Status.Disconnected
                 else -> Status.Authorizing
+            }
+            _connectionStatus.value = newStatus
+            authorizingStartedAtMillis = if (newStatus == Status.Authorizing) {
+                authorizingStartedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+            } else {
+                0L
             }
         }
         if (DiscordTokenPolicy.isGatewayAuthFailure(statusCode, errorCode, errorDetail)) {
@@ -163,62 +171,79 @@ object DiscordRpcManager {
 
     fun init(context: Context) {
         val appCtx = context.applicationContext
-        appContext = appCtx
-        DiscordTokenStore.init(appCtx)
-        if (!initialized.compareAndSet(false, true)) {
-            Timber.i("init: already initialized, skipping")
-            return
-        }
-        Timber.i("init: loading native library 'anitail_discord'")
-        try {
-            System.loadLibrary("anitail_discord")
-            Timber.i("init: native library loaded successfully")
-        } catch (e: UnsatisfiedLinkError) {
-            Timber.e(e, "init: Failed to load native library")
-            initialized.set(false)
-            return
-        }
-        Timber.i("init: calling nativeInit(appId=%d)", APP_ID)
-        if (!nativeInit(APP_ID)) {
-            Timber.w("init: nativeInit returned false")
-            initialized.set(false)
-            return
-        }
-        Timber.i("init: nativeInit succeeded")
-        _connectionStatus.value = Status.Disconnected
-
-        val storedToken = DiscordTokenStore.retrieve()
-        val storedRefresh = DiscordTokenStore.retrieveRefreshToken()
-        val storedExpiresAt = DiscordTokenStore.retrieveExpiresAt()
-        refreshToken = storedRefresh
-        expiresAtMillis = storedExpiresAt
-        if (storedToken != null) {
-            accessToken = storedToken
-            _accessTokenFlow.value = storedToken
-            Timber.i(
-                "init: populated accessTokenFlow with stored token (length=%d, hasRefresh=%s, expiresAt=%d)",
-                storedToken.length,
-                !storedRefresh.isNullOrBlank(),
-                storedExpiresAt,
-            )
-        }
-
-        Timber.i("init: starting callback processing coroutine")
-        callbackJob = managerScope.launch {
-            while (isActive) {
-                try {
-                    nativeRunCallbacks()
-                } catch (e: Exception) {
-                    Timber.w(e, "coroutine: error in callback processing iteration")
+        var shouldProactiveRefresh = false
+        synchronized(initLock) {
+            appContext = appCtx
+            DiscordTokenStore.init(appCtx)
+            if (initialized.get()) {
+                if (accessToken.isNullOrBlank()) {
+                    val recoveredToken = DiscordTokenStore.retrieve()
+                    if (!recoveredToken.isNullOrBlank()) {
+                        refreshToken = DiscordTokenStore.retrieveRefreshToken()
+                        expiresAtMillis = DiscordTokenStore.retrieveExpiresAt()
+                        accessToken = recoveredToken
+                        _accessTokenFlow.value = recoveredToken
+                    }
                 }
-                delay(1000)
+                Timber.i("init: already initialized, skipping")
+                return
             }
+            Timber.i("init: loading native library 'anitail_discord'")
+            try {
+                System.loadLibrary("anitail_discord")
+                Timber.i("init: native library loaded successfully")
+            } catch (e: UnsatisfiedLinkError) {
+                Timber.e(e, "init: Failed to load native library")
+                initialized.set(false)
+                return
+            }
+            Timber.i("init: calling nativeInit(appId=%d)", APP_ID)
+            if (!nativeInit(APP_ID)) {
+                Timber.w("init: nativeInit returned false")
+                initialized.set(false)
+                return
+            }
+            Timber.i("init: nativeInit succeeded")
+            _connectionStatus.value = Status.Disconnected
+            authorizingStartedAtMillis = 0L
+
+            val storedToken = DiscordTokenStore.retrieve()
+            val storedRefresh = DiscordTokenStore.retrieveRefreshToken()
+            val storedExpiresAt = DiscordTokenStore.retrieveExpiresAt()
+            refreshToken = storedRefresh
+            expiresAtMillis = storedExpiresAt
+            if (storedToken != null) {
+                accessToken = storedToken
+                _accessTokenFlow.value = storedToken
+                Timber.i(
+                    "init: populated accessTokenFlow with stored token (length=%d, hasRefresh=%s, expiresAt=%d)",
+                    storedToken.length,
+                    !storedRefresh.isNullOrBlank(),
+                    storedExpiresAt,
+                )
+            }
+
+            Timber.i("init: starting callback processing coroutine")
+            callbackJob?.cancel()
+            callbackJob = managerScope.launch {
+                while (isActive) {
+                    try {
+                        nativeRunCallbacks()
+                    } catch (e: Exception) {
+                        Timber.w(e, "coroutine: error in callback processing iteration")
+                    }
+                    delay(if (_connectionStatus.value == Status.Authorizing) 250L else 1000L)
+                }
+            }
+
+            initialized.set(true)
+            shouldProactiveRefresh =
+                !storedToken.isNullOrBlank() &&
+                    !storedRefresh.isNullOrBlank() &&
+                    DiscordTokenPolicy.shouldRefreshProactively(System.currentTimeMillis(), storedExpiresAt)
         }
 
-        if (!storedToken.isNullOrBlank() &&
-            !storedRefresh.isNullOrBlank() &&
-            DiscordTokenPolicy.shouldRefreshProactively(System.currentTimeMillis(), storedExpiresAt)
-        ) {
+        if (shouldProactiveRefresh) {
             managerScope.launch {
                 refreshAccessTokenBlocking(null)
             }
@@ -351,6 +376,7 @@ object DiscordRpcManager {
                         lastRefreshFailureAt = 0L
                         DiscordTokenStore.storeTokens(parsed.accessToken, parsed.refreshToken, nextExpiresAt)
                         _accessTokenFlow.value = parsed.accessToken
+                        authorizingStartedAtMillis = System.currentTimeMillis()
                         _connectionStatus.value = Status.Authorizing
                         nativeSetTokenAndConnect(parsed.accessToken)
                         Handler(Looper.getMainLooper()).post {
@@ -449,6 +475,7 @@ object DiscordRpcManager {
                     DiscordTokenStore.storeTokens(parsed.accessToken, nextRefresh, nextExpiresAt)
                     _accessTokenFlow.value = parsed.accessToken
                     if (initialized.get()) {
+                        authorizingStartedAtMillis = System.currentTimeMillis()
                         _connectionStatus.value = Status.Authorizing
                         nativeSetTokenAndConnect(parsed.accessToken)
                     }
@@ -586,6 +613,10 @@ object DiscordRpcManager {
             }
 
             val token = accessToken ?: DiscordTokenStore.retrieveSuspend() ?: return@launch
+            if (accessToken == null) {
+                accessToken = token
+                _accessTokenFlow.value = token
+            }
             val ref = refreshToken ?: DiscordTokenStore.retrieveRefreshTokenSuspend()
 
             if (DiscordTokenPolicy.shouldRefreshProactively(System.currentTimeMillis(), exp) && !ref.isNullOrBlank()) {
@@ -598,8 +629,22 @@ object DiscordRpcManager {
                 }
             }
 
-            if (!isReady() && _connectionStatus.value != Status.Authorizing) {
-                _connectionStatus.value = Status.Authorizing
+            val now = System.currentTimeMillis()
+            val shouldConnect =
+                synchronized(this@DiscordRpcManager) {
+                    if (!_ready && (
+                            _connectionStatus.value != Status.Authorizing ||
+                                DiscordTokenPolicy.isConnectAttemptStale(now, authorizingStartedAtMillis)
+                            )
+                    ) {
+                        _connectionStatus.value = Status.Authorizing
+                        authorizingStartedAtMillis = now
+                        true
+                    } else {
+                        false
+                    }
+                }
+            if (shouldConnect) {
                 nativeSetTokenAndConnect(token)
             }
         }
@@ -666,19 +711,23 @@ object DiscordRpcManager {
     }
 
     fun destroy() {
-        synchronized(this) {
-            if (!initialized.get()) {
-                Timber.i("destroy: skipping — not initialized")
-                return
+        synchronized(initLock) {
+            synchronized(this) {
+                if (!initialized.get()) {
+                    Timber.i("destroy: skipping — not initialized")
+                    return
+                }
+                Timber.i("destroy: entering (_ready=%s, _authorized=%s, initialized=%s)", _ready, _authorized, initialized)
+                _ready = false
+                _authorized = false
+                authorizingStartedAtMillis = 0L
+                _connectionStatus.value = Status.Disconnected
+                initialized.set(false)
+                callbackJob?.cancel()
+                callbackJob = null
+                nativeDestroy()
+                Timber.i("destroy: complete")
             }
-            Timber.i("destroy: entering (_ready=%s, _authorized=%s, initialized=%s)", _ready, _authorized, initialized)
-            _ready = false
-            _authorized = false
-            initialized.set(false)
-            callbackJob?.cancel()
-            callbackJob = null
-            nativeDestroy()
-            Timber.i("destroy: complete")
         }
     }
 
@@ -690,6 +739,7 @@ object DiscordRpcManager {
             }
             Timber.i("disconnect: entering (_ready=%s, _authorized=%s)", _ready, _authorized)
             _connectionStatus.value = Status.Disconnected
+            authorizingStartedAtMillis = 0L
             _ready = false
             _authorized = false
         }

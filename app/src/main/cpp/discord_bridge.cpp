@@ -454,9 +454,17 @@ void DiscordBridge::SetTokenAndConnect(const char* token) {
          token ? "provided" : "null",
          ready_ ? "true" : "false",
          authorized_ ? "true" : "false");
-    if (!token) { LOGE("SetTokenAndConnect: null token"); return; }
+    if (!token) {
+        LOGE("SetTokenAndConnect: null token");
+        FireNativeStatusCallback(0, 1, 0, ready_, false);
+        return;
+    }
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    if (!client_) { LOGE("SetTokenAndConnect: no client"); return; }
+    if (!client_) {
+        LOGE("SetTokenAndConnect: no client");
+        FireNativeStatusCallback(0, 1, 0, ready_, false);
+        return;
+    }
     try {
         LOGI("SetTokenAndConnect: calling client_->UpdateToken(Bearer, token_len=%zu)...",
              strlen(token));
@@ -484,8 +492,10 @@ void DiscordBridge::SetTokenAndConnect(const char* token) {
         LOGI("SetTokenAndConnect: UpdateToken initiated (async)");
     } catch (const std::exception& e) {
         LOGE("SetTokenAndConnect threw exception: %s", e.what());
+        FireNativeStatusCallback(0, 1, 0, ready_, false);
     } catch (...) {
         LOGE("SetTokenAndConnect threw unknown exception");
+        FireNativeStatusCallback(0, 1, 0, ready_, false);
     }
 }
 

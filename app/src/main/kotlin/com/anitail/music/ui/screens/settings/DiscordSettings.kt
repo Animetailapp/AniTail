@@ -184,18 +184,22 @@ fun DiscordSettings(
     }
 
     LaunchedEffect(Unit) {
-        if (!DiscordRpcManager.isInitialized()) {
-            DiscordRpcManager.init(context)
+        val token = withContext(Dispatchers.IO) {
+            if (!DiscordRpcManager.isInitialized()) {
+                DiscordRpcManager.init(context)
+            }
+            DiscordRpcManager.getAccessToken() ?: DiscordTokenStore.retrieveSuspend()
         }
-    }
-
-    LaunchedEffect(Unit) {
-        val token = DiscordTokenStore.retrieveSuspend()
         if (token != null) {
             discordAccessToken = token
             if (!DiscordRpcManager.isReady()) {
                 DiscordRpcManager.ensureConnected()
             }
+        } else if (discordName.isNotEmpty()) {
+            discordName = ""
+            discordUsername = ""
+            discordAvatar = ""
+            discordAvatarUrl = ""
         }
     }
 
