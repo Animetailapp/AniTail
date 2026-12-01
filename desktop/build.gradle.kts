@@ -59,7 +59,7 @@ dependencies {
 
 
     implementation(compose.desktop.currentOs)
-    implementation("org.jetbrains.compose.material3:material3:1.14.0-alpha01+snapshot.integration-copy-navigation3-aabfc05181b-to-jb-main")
+    implementation("org.jetbrains.compose.material3:material3:1.14.0-alpha01+snapshot.v-mazunin-update-examples-after-1-13-0")
     implementation(libs.materialKolor) {
         exclude(group = "org.jetbrains.compose.material3")
         exclude(group = "org.jetbrains.compose.foundation")
