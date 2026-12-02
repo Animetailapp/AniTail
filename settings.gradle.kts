@@ -9,7 +9,7 @@ pluginManagement {
     }
     plugins {
         id("org.jetbrains.compose") version "1.14.0-alpha01+snapshot.integration-copy-navigation3-aabfc05181b-to-jb-main"
-        id("org.jetbrains.kotlin.plugin.compose") version "2.5.0-RC2"
+        id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
     }
 }
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
