@@ -9,7 +9,7 @@ pluginManagement {
     }
     plugins {
         id("org.jetbrains.compose") version "1.14.0-alpha01+snapshot.v-mazunin-update-examples-after-1-13-0"
-        id("org.jetbrains.kotlin.plugin.compose") version "2.5.0-RC2"
+        id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
     }
 }
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
