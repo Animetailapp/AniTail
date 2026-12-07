@@ -96,22 +96,31 @@ internal fun DiscordSettingsScreen(
             isTesting = true
             testResult = null
             authError = null
-            val ok = withContext(Dispatchers.IO) {
+            val saveResult = withContext(Dispatchers.IO) {
                 val profile = DesktopDiscordService.fetchProfile(token)
                 if (profile != null) {
-                    preferences.setDiscordToken(token)
-                    if (!rawRefreshToken.isNullOrBlank()) {
-                        preferences.setDiscordRefreshToken(rawRefreshToken.trim())
+                    runCatching {
+                        preferences.setDiscordToken(token)
+                        if (!rawRefreshToken.isNullOrBlank()) {
+                            preferences.setDiscordRefreshToken(rawRefreshToken.trim())
+                        }
+                        preferences.setDiscordName(profile.name)
+                        preferences.setDiscordUsername(profile.username)
+                        preferences.setDiscordAvatarUrl(profile.avatarUrl.orEmpty())
+                        preferences.flush()
+                    }.map { true }.onFailure { err ->
+                        println("[DiscordAuth] Failed to persist manual token: ${err.message}")
                     }
-                    preferences.setDiscordName(profile.name)
-                    preferences.setDiscordUsername(profile.username)
-                    preferences.setDiscordAvatarUrl(profile.avatarUrl.orEmpty())
-                    true
                 } else {
-                    false
+                    Result.success(false)
                 }
             }
-            if (!ok) authError = "No se pudo verificar el perfil de Discord"
+            val ok = saveResult.getOrDefault(false)
+            if (saveResult.isFailure) {
+                authError = "No se pudo guardar la sesión de Discord"
+            } else if (!ok) {
+                authError = "No se pudo verificar el perfil de Discord"
+            }
             testResult = ok
             isTesting = false
         }
@@ -124,29 +133,46 @@ internal fun DiscordSettingsScreen(
             authError = null
             val authResult = DesktopDiscordService.startBrowserOAuthLogin()
             authResult.onSuccess { result ->
-                val ok = withContext(Dispatchers.IO) {
-                    val profile = DesktopDiscordService.fetchProfile(result.accessToken)
-                    if (profile != null) {
-                        preferences.setDiscordToken(result.accessToken)
-                        if (result.refreshToken.isNotBlank()) {
-                            preferences.setDiscordRefreshToken(result.refreshToken)
+                if (result.accessToken.isBlank()) {
+                    authError = "Discord no devolvió un token de acceso válido"
+                    testResult = false
+                } else {
+                    val tokenPersistResult = withContext(Dispatchers.IO) {
+                        runCatching {
+                            preferences.setDiscordToken(result.accessToken)
+                            if (result.refreshToken.isNotBlank()) {
+                                preferences.setDiscordRefreshToken(result.refreshToken)
+                            }
+                            preferences.setDiscordTokenExpiryEpochMillis(
+                                DesktopDiscordService.computeExpiresAtMillis(
+                                    System.currentTimeMillis(),
+                                    result.expiresInSec,
+                                ),
+                            )
+                            preferences.flush()
                         }
-                        preferences.setDiscordTokenExpiryEpochMillis(
-                            DesktopDiscordService.computeExpiresAtMillis(
-                                System.currentTimeMillis(),
-                                result.expiresInSec,
-                            ),
-                        )
-                        preferences.setDiscordName(profile.name)
-                        preferences.setDiscordUsername(profile.username)
-                        preferences.setDiscordAvatarUrl(profile.avatarUrl.orEmpty())
-                        true
-                    } else {
-                        false
+                    }
+                    tokenPersistResult.onSuccess {
+                        withContext(Dispatchers.IO) {
+                            val profile = DesktopDiscordService.fetchProfile(result.accessToken)
+                            if (profile != null) {
+                                runCatching {
+                                    preferences.setDiscordName(profile.name)
+                                    preferences.setDiscordUsername(profile.username)
+                                    preferences.setDiscordAvatarUrl(profile.avatarUrl.orEmpty())
+                                    preferences.flush()
+                                }.onFailure { err ->
+                                    println("[DiscordAuth] Failed to persist profile metadata: ${err.message}")
+                                }
+                            }
+                        }
+                        testResult = true
+                    }.onFailure { err ->
+                        println("[DiscordAuth] Failed to persist OAuth tokens: ${err.message}")
+                        authError = "No se pudo guardar la sesión de Discord"
+                        testResult = false
                     }
                 }
-                if (!ok) authError = "No se pudo obtener el perfil de Discord"
-                testResult = ok
             }.onFailure { err ->
                 println("[DiscordAuth] Login failed: ${err.message}")
                 authError = err.message ?: "Error al iniciar sesión con Discord"
@@ -165,12 +191,20 @@ internal fun DiscordSettingsScreen(
                 testResult = null
                 authError = null
                 val profile = withContext(Dispatchers.IO) {
-                    DesktopDiscordService.fetchProfileWithAutoRefresh(preferences)
+                    DesktopDiscordService.fetchProfileWithAutoRefresh(preferences).also { fetched ->
+                        if (fetched != null) {
+                            runCatching {
+                                preferences.setDiscordName(fetched.name)
+                                preferences.setDiscordUsername(fetched.username)
+                                preferences.setDiscordAvatarUrl(fetched.avatarUrl.orEmpty())
+                                preferences.flush()
+                            }.onFailure { err ->
+                                println("[DiscordAuth] Failed to flush refreshed profile: ${err.message}")
+                            }
+                        }
+                    }
                 }
                 if (profile != null) {
-                    preferences.setDiscordName(profile.name)
-                    preferences.setDiscordUsername(profile.username)
-                    preferences.setDiscordAvatarUrl(profile.avatarUrl.orEmpty())
                     testResult = true
                 } else {
                     authError = "No se pudo verificar el perfil de Discord"
@@ -436,6 +470,10 @@ internal fun DiscordSettingsScreen(
                             onClick = {
                                 preferences.clearDiscordSession()
                                 testResult = null
+                                scope.launch(Dispatchers.IO) {
+                                    runCatching { preferences.flush() }
+                                        .onFailure { err -> println("[DiscordAuth] Failed to flush logout: ${err.message}") }
+                                }
                             },
                         ) {
                             Text(stringResource("logout"))
