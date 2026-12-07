@@ -10,6 +10,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Comparator
@@ -101,8 +102,14 @@ private class FileBackedSecureStore(
         val encoded = entries[key] ?: return@synchronized null
         val encrypted = runCatching { decoder.decode(encoded) }.getOrNull() ?: return@synchronized null
         val decrypted = runCatching { cipher.decrypt(encrypted) }.getOrNull() ?: run {
-            entries.remove(key)
-            writeEntriesLocked(entries)
+            val updatedEntries = HashMap(entries).apply { remove(key) }
+            runCatching {
+                writeEntriesLocked(updatedEntries)
+                entries.remove(key)
+            }.onFailure {
+                cachedEntries = null
+                decryptedCache.clear()
+            }
             return@synchronized null
         }
         decrypted.toString(StandardCharsets.UTF_8).also { decryptedCache[key] = it }
@@ -111,29 +118,51 @@ private class FileBackedSecureStore(
     override fun put(key: String, value: String) = synchronized(lock) {
         val entries = readEntriesLocked()
         if (value.isEmpty()) {
-            val hadEntry = entries.remove(key) != null
-            decryptedCache.remove(key)
-            if (hadEntry) {
-                writeEntriesLocked(entries)
+            if (entries.containsKey(key)) {
+                val updatedEntries = HashMap(entries).apply { remove(key) }
+                try {
+                    writeEntriesLocked(updatedEntries)
+                } catch (t: Throwable) {
+                    cachedEntries = null
+                    decryptedCache.clear()
+                    throw t
+                }
+                entries.remove(key)
             }
+            decryptedCache.remove(key)
             return@synchronized
         }
         if (decryptedCache[key] == value && entries.containsKey(key)) {
             return@synchronized
         }
         val encrypted = cipher.encrypt(value.toByteArray(StandardCharsets.UTF_8))
-        entries[key] = encoder.encodeToString(encrypted)
+        val encodedValue = encoder.encodeToString(encrypted)
+        val updatedEntries = HashMap(entries).apply { put(key, encodedValue) }
+        try {
+            writeEntriesLocked(updatedEntries)
+        } catch (t: Throwable) {
+            cachedEntries = null
+            decryptedCache.clear()
+            throw t
+        }
+        entries[key] = encodedValue
         decryptedCache[key] = value
-        writeEntriesLocked(entries)
     }
 
-    override fun remove(key: String) = synchronized(lock) {
+    override fun remove(key: String): Unit = synchronized(lock) {
         val entries = readEntriesLocked()
-        val removedEntry = entries.remove(key) != null
-        decryptedCache.remove(key)
-        if (removedEntry) {
-            writeEntriesLocked(entries)
+        if (entries.containsKey(key)) {
+            val updatedEntries = HashMap(entries).apply { remove(key) }
+            try {
+                writeEntriesLocked(updatedEntries)
+            } catch (t: Throwable) {
+                cachedEntries = null
+                decryptedCache.clear()
+                throw t
+            }
+            entries.remove(key)
         }
+        decryptedCache.remove(key)
     }
 
     override fun clearAll() = synchronized(lock) {
@@ -167,20 +196,12 @@ private class FileBackedSecureStore(
     private fun writeEntriesLocked(entries: Map<String, String>) {
         ensureParentDirectory(storeFile)
         if (entries.isEmpty()) {
-            if (Files.exists(storeFile)) {
-                Files.delete(storeFile)
-            }
+            Files.deleteIfExists(storeFile)
             return
         }
-        val isNewFile = !Files.exists(storeFile)
         val json = JSONObject()
         entries.forEach { (key, value) -> json.put(key, value) }
-        val tempFile = storeFile.resolveSibling("${storeFile.fileName}.tmp")
-        Files.writeString(tempFile, json.toString(2), StandardCharsets.UTF_8)
-        moveAtomically(tempFile, storeFile)
-        if (isNewFile) {
-            setOwnerOnlyPermissions(storeFile)
-        }
+        writeOwnerOnlyBytesAtomically(storeFile, json.toString(2).toByteArray(StandardCharsets.UTF_8))
     }
 }
 
@@ -256,11 +277,33 @@ private class AesFileCipher(
 
         val newKey = ByteArray(32)
         secureRandom.nextBytes(newKey)
-        val tempFile = keyFile.resolveSibling("${keyFile.fileName}.tmp")
-        Files.write(tempFile, newKey)
-        moveAtomically(tempFile, keyFile)
-        setOwnerOnlyPermissions(keyFile)
+        writeOwnerOnlyBytesAtomically(keyFile, newKey)
         return newKey
+    }
+}
+
+private fun writeOwnerOnlyBytesAtomically(target: Path, bytes: ByteArray) {
+    ensureParentDirectory(target)
+    val tempFile = target.resolveSibling("${target.fileName}.tmp")
+    Files.deleteIfExists(tempFile)
+    if (supportsPosixPermissions) {
+        Files.createFile(
+            tempFile,
+            PosixFilePermissions.asFileAttribute(
+                EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+            ),
+        )
+    } else {
+        Files.createFile(tempFile)
+        setOwnerOnlyPermissions(tempFile)
+    }
+    try {
+        Files.write(tempFile, bytes)
+        moveAtomically(tempFile, target)
+        setOwnerOnlyPermissions(target)
+    } catch (t: Throwable) {
+        runCatching { Files.deleteIfExists(tempFile) }
+        throw t
     }
 }
 

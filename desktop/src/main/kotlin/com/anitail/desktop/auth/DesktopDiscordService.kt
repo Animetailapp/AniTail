@@ -187,12 +187,19 @@ object DesktopDiscordService {
                 preferences.setDiscordToken(refreshed.accessToken)
                 preferences.setDiscordRefreshToken(nextRefresh)
                 preferences.setDiscordTokenExpiryEpochMillis(nextExpiry)
-                preferences.flush()
-                return DesktopRefreshOutcome.Refreshed(refreshed.copy(refreshToken = nextRefresh))
+                return runCatching {
+                    preferences.flush()
+                    DesktopRefreshOutcome.Refreshed(refreshed.copy(refreshToken = nextRefresh))
+                }.getOrElse { err ->
+                    println("[DiscordAuth] Failed to persist refreshed token: ${err.message}")
+                    lastRefreshFailureAt = System.currentTimeMillis()
+                    DesktopRefreshOutcome.TransientFailure
+                }
             }.onFailure { err ->
                 if (err is DiscordInvalidTokenException) {
                     preferences.clearDiscordSession()
-                    preferences.flush()
+                    runCatching { preferences.flush() }
+                        .onFailure { flushErr -> println("[DiscordAuth] Failed to flush cleared session: ${flushErr.message}") }
                     return DesktopRefreshOutcome.InvalidToken
                 }
                 lastRefreshFailureAt = System.currentTimeMillis()
@@ -314,7 +321,8 @@ object DesktopDiscordService {
                             is ProfileFetchOutcome.Success -> retry.profile
                             is ProfileFetchOutcome.Unauthorized -> {
                                 preferences.clearDiscordSession()
-                                preferences.flush()
+                                runCatching { preferences.flush() }
+                                    .onFailure { err -> println("[DiscordAuth] Failed to flush cleared session: ${err.message}") }
                                 null
                             }
                             is ProfileFetchOutcome.TransientError -> null
@@ -322,7 +330,8 @@ object DesktopDiscordService {
                     }
                     is DesktopRefreshOutcome.InvalidToken -> {
                         preferences.clearDiscordSession()
-                        preferences.flush()
+                        runCatching { preferences.flush() }
+                            .onFailure { err -> println("[DiscordAuth] Failed to flush cleared session: ${err.message}") }
                         null
                     }
                     is DesktopRefreshOutcome.TransientFailure -> null

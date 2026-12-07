@@ -46,6 +46,8 @@ class DesktopPreferences private constructor(
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val saveLock = Any()
     private var saveJob: Job? = null
+    private var sensitiveValuesLoaded = false
+    private val dirtySensitiveKeys = mutableSetOf<String>()
     // === Appearance Settings ===
     private val _darkMode = MutableStateFlow(DarkModePreference.AUTO)
     val darkMode: StateFlow<DarkModePreference> = _darkMode.asStateFlow()
@@ -894,6 +896,10 @@ class DesktopPreferences private constructor(
         _lastFmSessionKey.value = ""
         _youtubeCookie.value = null
 
+        synchronized(saveLock) {
+            dirtySensitiveKeys.clear()
+            sensitiveValuesLoaded = true
+        }
         clearSensitiveStoreEntries()
         flush()
     }
@@ -914,13 +920,72 @@ class DesktopPreferences private constructor(
 
     fun load() {
         migratedSensitiveValues = false
-        runCatching {
-            val json = if (Files.exists(filePath)) {
+        val json = runCatching {
+            if (Files.exists(filePath)) {
                 val raw = Files.readString(filePath, StandardCharsets.UTF_8)
                 if (raw.isBlank()) JSONObject() else JSONObject(raw)
             } else {
                 JSONObject()
             }
+        }.onFailure { err ->
+            println("[DesktopPreferences] Failed to read preferences file: ${err.message}")
+        }.getOrElse {
+            JSONObject()
+        }
+
+        val sensitiveLoadedOk = runCatching {
+            _proxyPassword.value = readSensitiveValue(
+                json = json,
+                legacyJsonKey = "proxyPassword",
+                secureKey = SensitiveKeys.PROXY_PASSWORD,
+            )
+            _discordToken.value = readSensitiveValue(
+                json = json,
+                legacyJsonKey = "discordToken",
+                secureKey = SensitiveKeys.DISCORD_TOKEN,
+            )
+            _discordRefreshToken.value = readSensitiveValue(
+                json = json,
+                legacyJsonKey = "discordRefreshToken",
+                secureKey = SensitiveKeys.DISCORD_REFRESH_TOKEN,
+            )
+            _spotifyAccessToken.value = readSensitiveValue(
+                json = json,
+                legacyJsonKey = "spotify_access_token",
+                secureKey = SensitiveKeys.SPOTIFY_ACCESS_TOKEN,
+            )
+            _spotifyRefreshToken.value = readSensitiveValue(
+                json = json,
+                legacyJsonKey = "spotify_refresh_token",
+                secureKey = SensitiveKeys.SPOTIFY_REFRESH_TOKEN,
+            )
+            _lastFmSessionKey.value = readSensitiveValue(
+                json = json,
+                legacyJsonKey = "lastFmSessionKey",
+                secureKey = SensitiveKeys.LASTFM_SESSION_KEY,
+            )
+            val rawYoutubeCookie = readNullableSensitiveValue(
+                json = json,
+                legacyJsonKey = "youtubeCookie",
+                secureKey = SensitiveKeys.YOUTUBE_COOKIE,
+            )
+            val cleanYoutubeCookie = sanitizeCookieString(rawYoutubeCookie)
+            _youtubeCookie.value = cleanYoutubeCookie
+            if (rawYoutubeCookie != null && rawYoutubeCookie != cleanYoutubeCookie) {
+                persistSensitiveValue(SensitiveKeys.YOUTUBE_COOKIE, cleanYoutubeCookie)
+            }
+        }.onFailure { err ->
+            println("[DesktopPreferences] Failed to load sensitive values: ${err.message}")
+        }.isSuccess
+
+        synchronized(saveLock) {
+            sensitiveValuesLoaded = sensitiveLoadedOk
+            if (sensitiveLoadedOk) {
+                dirtySensitiveKeys.clear()
+            }
+        }
+
+        runCatching {
 
             _darkMode.value = DarkModePreference.fromString(json.optString("darkMode", "auto"))
             _pureBlack.value = json.optBoolean("pureBlack", false)
@@ -984,11 +1049,6 @@ class DesktopPreferences private constructor(
             _proxyType.value = ProxyTypePreference.fromString(json.optString("proxyType", "http"))
             _proxyUrl.value = json.optString("proxyUrl", "host:port")
             _proxyUsername.value = json.optString("proxyUsername", "")
-            _proxyPassword.value = readSensitiveValue(
-                json = json,
-                legacyJsonKey = "proxyPassword",
-                secureKey = SensitiveKeys.PROXY_PASSWORD,
-            )
             _enableBetterLyrics.value = json.optBoolean("enableBetterLyrics", true)
             _enableSimpMusic.value = json.optBoolean("enableSimpMusic", true)
             _enableLrcLib.value = json.optBoolean("enableLrclib", true)
@@ -1008,16 +1068,6 @@ class DesktopPreferences private constructor(
             _lyricsRomanizeCyrillicByLine.value = json.optBoolean("lyricsRomanizeCyrillicByLine", false)
             _useLoginForBrowse.value = json.optBoolean("useLoginForBrowse", true)
             _ytmSync.value = json.optBoolean("ytmSync", true)
-            _discordToken.value = readSensitiveValue(
-                json = json,
-                legacyJsonKey = "discordToken",
-                secureKey = SensitiveKeys.DISCORD_TOKEN,
-            )
-            _discordRefreshToken.value = readSensitiveValue(
-                json = json,
-                legacyJsonKey = "discordRefreshToken",
-                secureKey = SensitiveKeys.DISCORD_REFRESH_TOKEN,
-            )
             _discordTokenExpiryEpochMillis.value = json.optLong("discordTokenExpiryEpochMillis", 0L)
             _discordName.value = json.optString("discordName", "")
             _discordUsername.value = json.optString("discordUsername", "")
@@ -1040,16 +1090,6 @@ class DesktopPreferences private constructor(
             _discordLastSyncEpochMillis.value = json.optLong("discordLastSyncEpochMillis", 0L)
             _discordLastErrorMessage.value =
                 json.optString("discordLastErrorMessage", "").takeIf { it != "null" } ?: ""
-            _spotifyAccessToken.value = readSensitiveValue(
-                json = json,
-                legacyJsonKey = "spotify_access_token",
-                secureKey = SensitiveKeys.SPOTIFY_ACCESS_TOKEN,
-            )
-            _spotifyRefreshToken.value = readSensitiveValue(
-                json = json,
-                legacyJsonKey = "spotify_refresh_token",
-                secureKey = SensitiveKeys.SPOTIFY_REFRESH_TOKEN,
-            )
             _spotifyUserName.value = json.optString("spotifyUserName", "")
             _spotifyTokenExpiryEpochMillis.value = json.optLong("spotifyTokenExpiryEpochMillis", 0L)
             _preferredAvatarSource.value = AvatarSourcePreference.fromString(
@@ -1057,11 +1097,6 @@ class DesktopPreferences private constructor(
             )
             _lastFmEnabled.value = json.optBoolean("lastFmEnabled", false)
             _lastFmUsername.value = json.optString("lastFmUsername", "").takeIf { it != "null" } ?: ""
-            _lastFmSessionKey.value = readSensitiveValue(
-                json = json,
-                legacyJsonKey = "lastFmSessionKey",
-                secureKey = SensitiveKeys.LASTFM_SESSION_KEY,
-            )
             _lastFmScrobbleEnabled.value = json.optBoolean("lastFmScrobbleEnabled", true)
             _lastFmLoveTracks.value = json.optBoolean("lastFmLoveTracks", false)
             _lastFmShowAvatar.value = json.optBoolean("lastFmShowAvatar", false)
@@ -1144,21 +1179,12 @@ class DesktopPreferences private constructor(
 
             _showLyrics.value = json.optBoolean("showLyrics", true)
             _romanizeLyrics.value = json.optBoolean("romanizeLyrics", false)
-            val rawYoutubeCookie = readNullableSensitiveValue(
-                json = json,
-                legacyJsonKey = "youtubeCookie",
-                secureKey = SensitiveKeys.YOUTUBE_COOKIE,
-            )
-            val cleanYoutubeCookie = sanitizeCookieString(rawYoutubeCookie)
-            _youtubeCookie.value = cleanYoutubeCookie
-            if (rawYoutubeCookie != null && rawYoutubeCookie != cleanYoutubeCookie) {
-                persistSensitiveValue(SensitiveKeys.YOUTUBE_COOKIE, cleanYoutubeCookie)
-            }
-
             if (migratedSensitiveValues) {
                 migratedSensitiveValues = false
                 scheduleSave()
             }
+        }.onFailure { err ->
+            println("[DesktopPreferences] Failed to parse preferences: ${err.message}")
         }
     }
 
@@ -1198,33 +1224,45 @@ class DesktopPreferences private constructor(
 
     private fun persistSensitiveValue(secureKey: String, value: String?) {
         val safeValue = value.orEmpty()
-        runCatching {
-            if (safeValue.isEmpty()) {
-                secureStore.remove(secureKey)
-            } else {
-                secureStore.put(secureKey, safeValue)
-            }
-        }.onFailure { err ->
-            println("[DesktopPreferences] Failed to persist sensitive key=$secureKey: ${err.message}")
+        if (safeValue.isEmpty()) {
+            secureStore.remove(secureKey)
+        } else {
+            secureStore.put(secureKey, safeValue)
         }
     }
 
     private fun persistSensitiveValueAsync(secureKey: String, valueProvider: () -> String?) {
+        synchronized(saveLock) {
+            dirtySensitiveKeys.add(secureKey)
+        }
         saveScope.launch {
             synchronized(saveLock) {
-                persistSensitiveValue(secureKey, valueProvider())
+                runCatching {
+                    persistSensitiveValue(secureKey, valueProvider())
+                }.onSuccess {
+                    dirtySensitiveKeys.remove(secureKey)
+                }.onFailure { err ->
+                    println("[DesktopPreferences] Failed to persist sensitive key=$secureKey: ${err.message}")
+                }
             }
         }
     }
 
     private fun syncAllSensitiveValuesLocked() {
-        persistSensitiveValue(SensitiveKeys.PROXY_PASSWORD, _proxyPassword.value)
-        persistSensitiveValue(SensitiveKeys.DISCORD_TOKEN, _discordToken.value)
-        persistSensitiveValue(SensitiveKeys.DISCORD_REFRESH_TOKEN, _discordRefreshToken.value)
-        persistSensitiveValue(SensitiveKeys.SPOTIFY_ACCESS_TOKEN, _spotifyAccessToken.value)
-        persistSensitiveValue(SensitiveKeys.SPOTIFY_REFRESH_TOKEN, _spotifyRefreshToken.value)
-        persistSensitiveValue(SensitiveKeys.LASTFM_SESSION_KEY, _lastFmSessionKey.value)
-        persistSensitiveValue(SensitiveKeys.YOUTUBE_COOKIE, _youtubeCookie.value)
+        val valuesByKey = listOf(
+            SensitiveKeys.PROXY_PASSWORD to _proxyPassword.value,
+            SensitiveKeys.DISCORD_TOKEN to _discordToken.value,
+            SensitiveKeys.DISCORD_REFRESH_TOKEN to _discordRefreshToken.value,
+            SensitiveKeys.SPOTIFY_ACCESS_TOKEN to _spotifyAccessToken.value,
+            SensitiveKeys.SPOTIFY_REFRESH_TOKEN to _spotifyRefreshToken.value,
+            SensitiveKeys.LASTFM_SESSION_KEY to _lastFmSessionKey.value,
+            SensitiveKeys.YOUTUBE_COOKIE to _youtubeCookie.value,
+        )
+        for ((key, value) in valuesByKey) {
+            if (!sensitiveValuesLoaded && key !in dirtySensitiveKeys) continue
+            persistSensitiveValue(key, value)
+            dirtySensitiveKeys.remove(key)
+        }
     }
 
     private fun scheduleSave() {
@@ -1232,7 +1270,7 @@ class DesktopPreferences private constructor(
             saveJob?.cancel()
             saveJob = saveScope.launch {
                 delay(250L)
-                save()
+                save(throwOnError = false)
             }
         }
     }
@@ -1242,7 +1280,7 @@ class DesktopPreferences private constructor(
             saveJob?.cancel()
             saveJob = null
             syncAllSensitiveValuesLocked()
-            save()
+            save(throwOnError = true)
         }
     }
 
@@ -1256,9 +1294,9 @@ class DesktopPreferences private constructor(
         secureStore.remove(SensitiveKeys.YOUTUBE_COOKIE)
     }
 
-    private fun save() {
+    private fun save(throwOnError: Boolean = false) {
         synchronized(saveLock) {
-            runCatching {
+            val result = runCatching {
                 ensureParent()
                 val json = JSONObject().apply {
                 put("darkMode", _darkMode.value.name.lowercase())
@@ -1412,6 +1450,13 @@ class DesktopPreferences private constructor(
                     Files.move(tempFile, filePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                 }.getOrElse {
                     Files.move(tempFile, filePath, StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+            if (throwOnError) {
+                result.getOrThrow()
+            } else {
+                result.onFailure { err ->
+                    println("[DesktopPreferences] Failed to save preferences: ${err.message}")
                 }
             }
         }

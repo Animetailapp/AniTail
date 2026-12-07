@@ -4,28 +4,38 @@ import com.anitail.desktop.security.DesktopSecureStore
 import com.anitail.desktop.security.SecureSecretsStore
 import com.anitail.desktop.security.SensitiveKeys
 import com.anitail.desktop.storage.DesktopPreferences
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DesktopDiscordTokenRefreshTest {
-    private class InMemorySecureStore : SecureSecretsStore {
-        private val map = ConcurrentHashMap<String, String>()
+    private class InMemorySecureStore(
+        initialEntries: Map<String, String> = emptyMap(),
+    ) : SecureSecretsStore {
+        private val map = ConcurrentHashMap(initialEntries)
+        @Volatile var failWrites: Boolean = false
+
         override fun get(key: String): String? = map[key]
         override fun put(key: String, value: String) {
+            if (failWrites) throw IOException("Simulated write failure")
             map[key] = value
         }
 
         override fun remove(key: String) {
+            if (failWrites) throw IOException("Simulated remove failure")
             map.remove(key)
         }
 
         override fun clearAll() {
             map.clear()
         }
+
+        fun snapshot(): InMemorySecureStore = InMemorySecureStore(map)
     }
 
     @Test
@@ -73,7 +83,8 @@ class DesktopDiscordTokenRefreshTest {
             assertEquals("acc_token", secureStore.get(SensitiveKeys.DISCORD_TOKEN))
             assertEquals("ref_token", secureStore.get(SensitiveKeys.DISCORD_REFRESH_TOKEN))
 
-            val reloaded = DesktopPreferences.createForTest(tempFile, secureStore)
+            val reloadedStore = secureStore.snapshot()
+            val reloaded = DesktopPreferences.createForTest(tempFile, reloadedStore)
             assertEquals("acc_token", reloaded.discordToken.value)
             assertEquals("ref_token", reloaded.discordRefreshToken.value)
             assertEquals(expectedExpiry, reloaded.discordTokenExpiryEpochMillis.value)
@@ -89,8 +100,8 @@ class DesktopDiscordTokenRefreshTest {
             assertEquals("", reloaded.discordName.value)
             assertEquals("", reloaded.discordUsername.value)
             assertEquals("", reloaded.discordAvatarUrl.value)
-            assertEquals(null, secureStore.get(SensitiveKeys.DISCORD_TOKEN))
-            assertEquals(null, secureStore.get(SensitiveKeys.DISCORD_REFRESH_TOKEN))
+            assertEquals(null, reloadedStore.get(SensitiveKeys.DISCORD_TOKEN))
+            assertEquals(null, reloadedStore.get(SensitiveKeys.DISCORD_REFRESH_TOKEN))
         } finally {
             Files.deleteIfExists(tempFile)
         }
@@ -128,6 +139,58 @@ class DesktopDiscordTokenRefreshTest {
             Files.deleteIfExists(keyFile.resolveSibling("secure_master.key.tmp"))
             Files.deleteIfExists(prefsFile)
             Files.deleteIfExists(tempDir)
+        }
+    }
+
+    @Test
+    fun `corrupt preferences json does not erase existing secrets on load and flush`() {
+        val tempFile = Files.createTempFile("anitail-prefs-corrupt", ".json")
+        val secureStore = InMemorySecureStore(
+            mapOf(
+                SensitiveKeys.DISCORD_TOKEN to "saved_discord_token",
+                SensitiveKeys.DISCORD_REFRESH_TOKEN to "saved_discord_refresh",
+                SensitiveKeys.YOUTUBE_COOKIE to "SAPISID=abc123",
+            ),
+        )
+        try {
+            Files.writeString(tempFile, "{corrupt json")
+            val prefs = DesktopPreferences.createForTest(tempFile, secureStore)
+            assertEquals("saved_discord_token", prefs.discordToken.value)
+            assertEquals("saved_discord_refresh", prefs.discordRefreshToken.value)
+            assertEquals("SAPISID=abc123", prefs.youtubeCookie.value)
+
+            prefs.flush()
+
+            assertEquals("saved_discord_token", secureStore.get(SensitiveKeys.DISCORD_TOKEN))
+            assertEquals("saved_discord_refresh", secureStore.get(SensitiveKeys.DISCORD_REFRESH_TOKEN))
+            assertEquals("SAPISID=abc123", secureStore.get(SensitiveKeys.YOUTUBE_COOKIE))
+        } finally {
+            Files.deleteIfExists(tempFile)
+        }
+    }
+
+    @Test
+    fun `flush propagates secret store write failure and retries successfully after recovery`() {
+        val tempFile = Files.createTempFile("anitail-prefs-retry", ".json")
+        val secureStore = InMemorySecureStore()
+        try {
+            val prefs = DesktopPreferences.createForTest(tempFile, secureStore)
+            secureStore.failWrites = true
+            prefs.setDiscordToken("retry_acc")
+            prefs.setDiscordRefreshToken("retry_ref")
+
+            assertFailsWith<IOException> {
+                prefs.flush()
+            }
+            assertEquals(null, secureStore.get(SensitiveKeys.DISCORD_TOKEN))
+
+            secureStore.failWrites = false
+            prefs.flush()
+
+            assertEquals("retry_acc", secureStore.get(SensitiveKeys.DISCORD_TOKEN))
+            assertEquals("retry_ref", secureStore.get(SensitiveKeys.DISCORD_REFRESH_TOKEN))
+        } finally {
+            Files.deleteIfExists(tempFile)
         }
     }
 }
