@@ -36,27 +36,20 @@ object DesktopSecureStore {
 
     private fun selectCipher(): SecretCipher {
         val osName = System.getProperty("os.name").orEmpty().lowercase()
-        val aesFallback = AesFileCipher(DesktopPaths.appDataDir().resolve("secure_master.key"))
         return if (osName.contains("win")) {
-            FallbackSecretCipher(primary = DpapiCipher, fallback = aesFallback)
+            DpapiCipher
         } else {
-            aesFallback
+            AesFileCipher(DesktopPaths.appDataDir().resolve("secure_master.key"))
         }
     }
 
     internal fun createFileBackedStoreForTest(
         storeFile: Path,
         keyFile: Path,
-        failPrimaryCipher: Boolean = false,
-    ): SecureSecretsStore {
-        val aes = AesFileCipher(keyFile)
-        val cipher: SecretCipher = if (failPrimaryCipher) {
-            FallbackSecretCipher(primary = FailingCipher, fallback = aes)
-        } else {
-            aes
-        }
-        return FileBackedSecureStore(cipher = cipher, storeFile = storeFile)
-    }
+    ): SecureSecretsStore = FileBackedSecureStore(
+        cipher = AesFileCipher(keyFile),
+        storeFile = storeFile,
+    )
 }
 
 object DesktopAppDataCleaner {
@@ -208,32 +201,6 @@ private class FileBackedSecureStore(
 private interface SecretCipher {
     fun encrypt(plain: ByteArray): ByteArray
     fun decrypt(cipherText: ByteArray): ByteArray
-}
-
-private class FallbackSecretCipher(
-    private val primary: SecretCipher,
-    private val fallback: SecretCipher,
-) : SecretCipher {
-    override fun encrypt(plain: ByteArray): ByteArray =
-        try {
-            primary.encrypt(plain)
-        } catch (err: Exception) {
-            println("[DesktopSecureStore] Primary cipher encrypt failed (${err.message}), falling back")
-            fallback.encrypt(plain)
-        }
-
-    override fun decrypt(cipherText: ByteArray): ByteArray =
-        try {
-            primary.decrypt(cipherText)
-        } catch (_: Exception) {
-            fallback.decrypt(cipherText)
-        }
-}
-
-private object FailingCipher : SecretCipher {
-    override fun encrypt(plain: ByteArray): ByteArray = error("Simulated primary cipher failure")
-
-    override fun decrypt(cipherText: ByteArray): ByteArray = error("Simulated primary cipher failure")
 }
 
 private object DpapiCipher : SecretCipher {

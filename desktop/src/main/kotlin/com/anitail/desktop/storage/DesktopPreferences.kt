@@ -46,7 +46,6 @@ class DesktopPreferences private constructor(
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val saveLock = Any()
     private var saveJob: Job? = null
-    private var sensitiveValuesLoaded = false
     private val dirtySensitiveKeys = mutableSetOf<String>()
     // === Appearance Settings ===
     private val _darkMode = MutableStateFlow(DarkModePreference.AUTO)
@@ -897,10 +896,8 @@ class DesktopPreferences private constructor(
         _youtubeCookie.value = null
 
         synchronized(saveLock) {
-            dirtySensitiveKeys.clear()
-            sensitiveValuesLoaded = true
+            dirtySensitiveKeys.addAll(ALL_SENSITIVE_KEYS)
         }
-        clearSensitiveStoreEntries()
         flush()
     }
 
@@ -978,8 +975,11 @@ class DesktopPreferences private constructor(
             println("[DesktopPreferences] Failed to load sensitive values: ${err.message}")
         }.isSuccess
 
+        if (!sensitiveLoadedOk) {
+            migratedSensitiveValues = false
+        }
+
         synchronized(saveLock) {
-            sensitiveValuesLoaded = sensitiveLoadedOk
             if (sensitiveLoadedOk) {
                 dirtySensitiveKeys.clear()
             }
@@ -1179,9 +1179,11 @@ class DesktopPreferences private constructor(
 
             _showLyrics.value = json.optBoolean("showLyrics", true)
             _romanizeLyrics.value = json.optBoolean("romanizeLyrics", false)
-            if (migratedSensitiveValues) {
+            if (migratedSensitiveValues && sensitiveLoadedOk) {
                 migratedSensitiveValues = false
                 scheduleSave()
+            } else {
+                migratedSensitiveValues = false
             }
         }.onFailure { err ->
             println("[DesktopPreferences] Failed to parse preferences: ${err.message}")
@@ -1249,7 +1251,7 @@ class DesktopPreferences private constructor(
     }
 
     private fun syncAllSensitiveValuesLocked() {
-        val valuesByKey = listOf(
+        val valuesByKey = mapOf(
             SensitiveKeys.PROXY_PASSWORD to _proxyPassword.value,
             SensitiveKeys.DISCORD_TOKEN to _discordToken.value,
             SensitiveKeys.DISCORD_REFRESH_TOKEN to _discordRefreshToken.value,
@@ -1258,9 +1260,9 @@ class DesktopPreferences private constructor(
             SensitiveKeys.LASTFM_SESSION_KEY to _lastFmSessionKey.value,
             SensitiveKeys.YOUTUBE_COOKIE to _youtubeCookie.value,
         )
-        for ((key, value) in valuesByKey) {
-            if (!sensitiveValuesLoaded && key !in dirtySensitiveKeys) continue
-            persistSensitiveValue(key, value)
+        for (key in ALL_SENSITIVE_KEYS) {
+            if (key !in dirtySensitiveKeys) continue
+            persistSensitiveValue(key, valuesByKey[key])
             dirtySensitiveKeys.remove(key)
         }
     }
@@ -1282,16 +1284,6 @@ class DesktopPreferences private constructor(
             syncAllSensitiveValuesLocked()
             save(throwOnError = true)
         }
-    }
-
-    private fun clearSensitiveStoreEntries() {
-        secureStore.remove(SensitiveKeys.PROXY_PASSWORD)
-        secureStore.remove(SensitiveKeys.DISCORD_TOKEN)
-        secureStore.remove(SensitiveKeys.DISCORD_REFRESH_TOKEN)
-        secureStore.remove(SensitiveKeys.SPOTIFY_ACCESS_TOKEN)
-        secureStore.remove(SensitiveKeys.SPOTIFY_REFRESH_TOKEN)
-        secureStore.remove(SensitiveKeys.LASTFM_SESSION_KEY)
-        secureStore.remove(SensitiveKeys.YOUTUBE_COOKIE)
     }
 
     private fun save(throwOnError: Boolean = false) {
@@ -1471,6 +1463,16 @@ class DesktopPreferences private constructor(
     }
 
     companion object {
+        private val ALL_SENSITIVE_KEYS = listOf(
+            SensitiveKeys.PROXY_PASSWORD,
+            SensitiveKeys.DISCORD_TOKEN,
+            SensitiveKeys.DISCORD_REFRESH_TOKEN,
+            SensitiveKeys.SPOTIFY_ACCESS_TOKEN,
+            SensitiveKeys.SPOTIFY_REFRESH_TOKEN,
+            SensitiveKeys.LASTFM_SESSION_KEY,
+            SensitiveKeys.YOUTUBE_COOKIE,
+        )
+
         @Volatile
         private var INSTANCE: DesktopPreferences? = null
 

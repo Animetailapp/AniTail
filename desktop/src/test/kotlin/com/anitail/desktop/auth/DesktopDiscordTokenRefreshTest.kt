@@ -108,7 +108,7 @@ class DesktopDiscordTokenRefreshTest {
     }
 
     @Test
-    fun `FileBackedSecureStore persists atomically across restarts and falls back when primary cipher fails`() {
+    fun `FileBackedSecureStore persists atomically across restarts without leftover temp files`() {
         val tempDir = Files.createTempDirectory("anitail-secure-store-test")
         val prefsFile = tempDir.resolve("prefs.json")
         val storeFile = tempDir.resolve("secure_secrets.json")
@@ -117,17 +117,18 @@ class DesktopDiscordTokenRefreshTest {
             val store = DesktopSecureStore.createFileBackedStoreForTest(
                 storeFile = storeFile,
                 keyFile = keyFile,
-                failPrimaryCipher = true,
             )
             val prefs = DesktopPreferences.createForTest(prefsFile, store)
             prefs.setDiscordToken("fallback_acc")
             prefs.setDiscordRefreshToken("fallback_ref")
             prefs.flush()
 
+            assertFalse(Files.exists(storeFile.resolveSibling("secure_secrets.json.tmp")))
+            assertFalse(Files.exists(keyFile.resolveSibling("secure_master.key.tmp")))
+
             val reloadedStore = DesktopSecureStore.createFileBackedStoreForTest(
                 storeFile = storeFile,
                 keyFile = keyFile,
-                failPrimaryCipher = true,
             )
             val reloadedPrefs = DesktopPreferences.createForTest(prefsFile, reloadedStore)
             assertEquals("fallback_acc", reloadedPrefs.discordToken.value)
@@ -189,6 +190,61 @@ class DesktopDiscordTokenRefreshTest {
 
             assertEquals("retry_acc", secureStore.get(SensitiveKeys.DISCORD_TOKEN))
             assertEquals("retry_ref", secureStore.get(SensitiveKeys.DISCORD_REFRESH_TOKEN))
+        } finally {
+            Files.deleteIfExists(tempFile)
+        }
+    }
+
+    @Test
+    fun `flush does not overwrite untouched shared secrets modified externally`() {
+        val tempFile = Files.createTempFile("anitail-prefs-external-cookie", ".json")
+        val secureStore = InMemorySecureStore()
+        try {
+            val prefs = DesktopPreferences.createForTest(tempFile, secureStore)
+            secureStore.put(SensitiveKeys.YOUTUBE_COOKIE, "SAPISID=fresh_from_auth_service")
+
+            prefs.setDiscordToken("discord_acc")
+            prefs.flush()
+
+            assertEquals("discord_acc", secureStore.get(SensitiveKeys.DISCORD_TOKEN))
+            assertEquals("SAPISID=fresh_from_auth_service", secureStore.get(SensitiveKeys.YOUTUBE_COOKIE))
+        } finally {
+            Files.deleteIfExists(tempFile)
+        }
+    }
+
+    @Test
+    fun `partial legacy migration failure preserves legacy json fields`() {
+        val tempFile = Files.createTempFile("anitail-prefs-legacy-partial", ".json")
+        val failingRefreshStore = object : SecureSecretsStore {
+            private val map = ConcurrentHashMap<String, String>()
+            override fun get(key: String): String? = map[key]
+            override fun put(key: String, value: String) {
+                if (key == SensitiveKeys.DISCORD_REFRESH_TOKEN) {
+                    throw IOException("Simulated refresh migration failure")
+                }
+                map[key] = value
+            }
+
+            override fun remove(key: String) {
+                map.remove(key)
+            }
+
+            override fun clearAll() {
+                map.clear()
+            }
+        }
+        try {
+            Files.writeString(
+                tempFile,
+                """{"discordToken":"legacy_acc","discordRefreshToken":"legacy_ref"}""",
+            )
+            DesktopPreferences.createForTest(tempFile, failingRefreshStore)
+            Thread.sleep(400L)
+
+            val afterLoadJson = Files.readString(tempFile)
+            assertTrue(afterLoadJson.contains("legacy_ref"), "Legacy refresh token must remain in JSON when migration fails")
+            assertEquals("legacy_acc", failingRefreshStore.get(SensitiveKeys.DISCORD_TOKEN))
         } finally {
             Files.deleteIfExists(tempFile)
         }

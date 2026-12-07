@@ -19,7 +19,9 @@ import com.anitail.desktop.lyrics.DesktopLyricsService
 import com.anitail.desktop.security.DesktopAppDataCleaner
 import com.anitail.desktop.storage.DesktopPreferences
 import com.anitail.desktop.ui.IconAssets
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun PrivacySettingsScreen(
@@ -43,6 +45,20 @@ internal fun PrivacySettingsScreen(
     var showClearSearchDialog by remember { mutableStateOf(false) }
     var showClearSensitiveDialog by remember { mutableStateOf(false) }
     var showResetAppDialog by remember { mutableStateOf(false) }
+    var cleanupError by remember { mutableStateOf<String?>(null) }
+
+    suspend fun runCleanupStep(
+        stepName: String,
+        failures: MutableList<String>,
+        block: suspend () -> Unit,
+    ) {
+        runCatching {
+            withContext(Dispatchers.IO) { block() }
+        }.onFailure { err ->
+            println("[PrivacySettings] $stepName failed: ${err.message}")
+            failures.add("$stepName: ${err.message ?: err::class.simpleName}")
+        }
+    }
 
     SettingsSubScreen(
         title = stringResource("privacy"),
@@ -162,10 +178,14 @@ internal fun PrivacySettingsScreen(
                         onClick = {
                             showClearSensitiveDialog = false
                             scope.launch {
-                                authService.logout()
-                                preferences.clearSensitiveData()
-                                DesktopLastFmService.logout()
-                                DesktopLastFmService.clearPendingScrobbles()
+                                val failures = mutableListOf<String>()
+                                runCleanupStep("YouTube logout", failures) { authService.logout() }
+                                runCleanupStep("Clear sensitive preferences", failures) { preferences.clearSensitiveData() }
+                                runCleanupStep("Last.fm logout", failures) { DesktopLastFmService.logout() }
+                                runCleanupStep("Clear pending scrobbles", failures) { DesktopLastFmService.clearPendingScrobbles() }
+                                if (failures.isNotEmpty()) {
+                                    cleanupError = failures.joinToString("\n")
+                                }
                             }
                         },
                     ) {
@@ -190,14 +210,18 @@ internal fun PrivacySettingsScreen(
                         onClick = {
                             showResetAppDialog = false
                             scope.launch {
-                                authService.logout()
-                                preferences.clearSensitiveData()
-                                DesktopLastFmService.logout()
-                                DesktopLastFmService.clearPendingScrobbles()
-                                DesktopLyricsService.clearAllOverrides()
-                                database.clearAllData()
-                                DesktopAppDataCleaner.clearAppDataPreservingDownloads()
-                                preferences.resetToDefaults(clearSensitive = true)
+                                val failures = mutableListOf<String>()
+                                runCleanupStep("YouTube logout", failures) { authService.logout() }
+                                runCleanupStep("Clear sensitive preferences", failures) { preferences.clearSensitiveData() }
+                                runCleanupStep("Last.fm logout", failures) { DesktopLastFmService.logout() }
+                                runCleanupStep("Clear pending scrobbles", failures) { DesktopLastFmService.clearPendingScrobbles() }
+                                runCleanupStep("Clear lyrics overrides", failures) { DesktopLyricsService.clearAllOverrides() }
+                                runCleanupStep("Clear database", failures) { database.clearAllData() }
+                                runCleanupStep("Clear app data", failures) { DesktopAppDataCleaner.clearAppDataPreservingDownloads() }
+                                runCleanupStep("Reset preferences", failures) { preferences.resetToDefaults(clearSensitive = true) }
+                                if (failures.isNotEmpty()) {
+                                    cleanupError = failures.joinToString("\n")
+                                }
                             }
                         },
                     ) {
@@ -207,6 +231,19 @@ internal fun PrivacySettingsScreen(
                 dismissButton = {
                     TextButton(onClick = { showResetAppDialog = false }) {
                         Text(stringResource("cancel"))
+                    }
+                },
+            )
+        }
+
+        cleanupError?.let { errorDetails ->
+            AlertDialog(
+                onDismissRequest = { cleanupError = null },
+                title = { Text(stringResource("error")) },
+                text = { Text(errorDetails) },
+                confirmButton = {
+                    TextButton(onClick = { cleanupError = null }) {
+                        Text("OK")
                     }
                 },
             )
