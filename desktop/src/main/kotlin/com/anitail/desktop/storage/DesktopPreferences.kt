@@ -601,7 +601,7 @@ class DesktopPreferences private constructor(
     fun setProxyPassword(value: String) {
         if (_proxyPassword.value == value) return
         _proxyPassword.value = value
-        persistSensitiveValueAsync(SensitiveKeys.PROXY_PASSWORD, value)
+        persistSensitiveValueAsync(SensitiveKeys.PROXY_PASSWORD) { _proxyPassword.value }
         scheduleSave()
     }
 
@@ -688,14 +688,14 @@ class DesktopPreferences private constructor(
     fun setDiscordToken(value: String) {
         if (_discordToken.value == value) return
         _discordToken.value = value
-        persistSensitiveValueAsync(SensitiveKeys.DISCORD_TOKEN, value)
+        persistSensitiveValueAsync(SensitiveKeys.DISCORD_TOKEN) { _discordToken.value }
         scheduleSave()
     }
 
     fun setDiscordRefreshToken(value: String) {
         if (_discordRefreshToken.value == value) return
         _discordRefreshToken.value = value
-        persistSensitiveValueAsync(SensitiveKeys.DISCORD_REFRESH_TOKEN, value)
+        persistSensitiveValueAsync(SensitiveKeys.DISCORD_REFRESH_TOKEN) { _discordRefreshToken.value }
         scheduleSave()
     }
 
@@ -753,14 +753,14 @@ class DesktopPreferences private constructor(
     fun setSpotifyAccessToken(value: String) {
         if (_spotifyAccessToken.value == value) return
         _spotifyAccessToken.value = value
-        persistSensitiveValueAsync(SensitiveKeys.SPOTIFY_ACCESS_TOKEN, value)
+        persistSensitiveValueAsync(SensitiveKeys.SPOTIFY_ACCESS_TOKEN) { _spotifyAccessToken.value }
         scheduleSave()
     }
 
     fun setSpotifyRefreshToken(value: String) {
         if (_spotifyRefreshToken.value == value) return
         _spotifyRefreshToken.value = value
-        persistSensitiveValueAsync(SensitiveKeys.SPOTIFY_REFRESH_TOKEN, value)
+        persistSensitiveValueAsync(SensitiveKeys.SPOTIFY_REFRESH_TOKEN) { _spotifyRefreshToken.value }
         scheduleSave()
     }
 
@@ -775,7 +775,7 @@ class DesktopPreferences private constructor(
     fun setLastFmSessionKey(value: String) {
         if (_lastFmSessionKey.value == value) return
         _lastFmSessionKey.value = value
-        persistSensitiveValueAsync(SensitiveKeys.LASTFM_SESSION_KEY, value)
+        persistSensitiveValueAsync(SensitiveKeys.LASTFM_SESSION_KEY) { _lastFmSessionKey.value }
         scheduleSave()
     }
 
@@ -879,7 +879,7 @@ class DesktopPreferences private constructor(
         val sanitized = sanitizeCookieString(value)
         if (_youtubeCookie.value == sanitized) return
         _youtubeCookie.value = sanitized
-        persistSensitiveValueAsync(SensitiveKeys.YOUTUBE_COOKIE, sanitized)
+        persistSensitiveValueAsync(SensitiveKeys.YOUTUBE_COOKIE) { _youtubeCookie.value }
         scheduleSave()
     }
 
@@ -1198,17 +1198,33 @@ class DesktopPreferences private constructor(
 
     private fun persistSensitiveValue(secureKey: String, value: String?) {
         val safeValue = value.orEmpty()
-        if (safeValue.isEmpty()) {
-            secureStore.remove(secureKey)
-        } else {
-            secureStore.put(secureKey, safeValue)
+        runCatching {
+            if (safeValue.isEmpty()) {
+                secureStore.remove(secureKey)
+            } else {
+                secureStore.put(secureKey, safeValue)
+            }
+        }.onFailure { err ->
+            println("[DesktopPreferences] Failed to persist sensitive key=$secureKey: ${err.message}")
         }
     }
 
-    private fun persistSensitiveValueAsync(secureKey: String, value: String?) {
+    private fun persistSensitiveValueAsync(secureKey: String, valueProvider: () -> String?) {
         saveScope.launch {
-            persistSensitiveValue(secureKey, value)
+            synchronized(saveLock) {
+                persistSensitiveValue(secureKey, valueProvider())
+            }
         }
+    }
+
+    private fun syncAllSensitiveValuesLocked() {
+        persistSensitiveValue(SensitiveKeys.PROXY_PASSWORD, _proxyPassword.value)
+        persistSensitiveValue(SensitiveKeys.DISCORD_TOKEN, _discordToken.value)
+        persistSensitiveValue(SensitiveKeys.DISCORD_REFRESH_TOKEN, _discordRefreshToken.value)
+        persistSensitiveValue(SensitiveKeys.SPOTIFY_ACCESS_TOKEN, _spotifyAccessToken.value)
+        persistSensitiveValue(SensitiveKeys.SPOTIFY_REFRESH_TOKEN, _spotifyRefreshToken.value)
+        persistSensitiveValue(SensitiveKeys.LASTFM_SESSION_KEY, _lastFmSessionKey.value)
+        persistSensitiveValue(SensitiveKeys.YOUTUBE_COOKIE, _youtubeCookie.value)
     }
 
     private fun scheduleSave() {
@@ -1225,6 +1241,7 @@ class DesktopPreferences private constructor(
         synchronized(saveLock) {
             saveJob?.cancel()
             saveJob = null
+            syncAllSensitiveValuesLocked()
             save()
         }
     }

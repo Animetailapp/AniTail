@@ -106,6 +106,7 @@ internal fun DiscordSettingsScreen(
                     preferences.setDiscordName(profile.name)
                     preferences.setDiscordUsername(profile.username)
                     preferences.setDiscordAvatarUrl(profile.avatarUrl.orEmpty())
+                    preferences.flush()
                     true
                 } else {
                     false
@@ -124,9 +125,11 @@ internal fun DiscordSettingsScreen(
             authError = null
             val authResult = DesktopDiscordService.startBrowserOAuthLogin()
             authResult.onSuccess { result ->
-                val ok = withContext(Dispatchers.IO) {
-                    val profile = DesktopDiscordService.fetchProfile(result.accessToken)
-                    if (profile != null) {
+                if (result.accessToken.isBlank()) {
+                    authError = "Discord no devolvió un token de acceso válido"
+                    testResult = false
+                } else {
+                    withContext(Dispatchers.IO) {
                         preferences.setDiscordToken(result.accessToken)
                         if (result.refreshToken.isNotBlank()) {
                             preferences.setDiscordRefreshToken(result.refreshToken)
@@ -137,16 +140,18 @@ internal fun DiscordSettingsScreen(
                                 result.expiresInSec,
                             ),
                         )
-                        preferences.setDiscordName(profile.name)
-                        preferences.setDiscordUsername(profile.username)
-                        preferences.setDiscordAvatarUrl(profile.avatarUrl.orEmpty())
-                        true
-                    } else {
-                        false
+                        preferences.flush()
+
+                        val profile = DesktopDiscordService.fetchProfile(result.accessToken)
+                        if (profile != null) {
+                            preferences.setDiscordName(profile.name)
+                            preferences.setDiscordUsername(profile.username)
+                            preferences.setDiscordAvatarUrl(profile.avatarUrl.orEmpty())
+                            preferences.flush()
+                        }
                     }
+                    testResult = true
                 }
-                if (!ok) authError = "No se pudo obtener el perfil de Discord"
-                testResult = ok
             }.onFailure { err ->
                 println("[DiscordAuth] Login failed: ${err.message}")
                 authError = err.message ?: "Error al iniciar sesión con Discord"
@@ -165,12 +170,16 @@ internal fun DiscordSettingsScreen(
                 testResult = null
                 authError = null
                 val profile = withContext(Dispatchers.IO) {
-                    DesktopDiscordService.fetchProfileWithAutoRefresh(preferences)
+                    DesktopDiscordService.fetchProfileWithAutoRefresh(preferences).also { fetched ->
+                        if (fetched != null) {
+                            preferences.setDiscordName(fetched.name)
+                            preferences.setDiscordUsername(fetched.username)
+                            preferences.setDiscordAvatarUrl(fetched.avatarUrl.orEmpty())
+                            preferences.flush()
+                        }
+                    }
                 }
                 if (profile != null) {
-                    preferences.setDiscordName(profile.name)
-                    preferences.setDiscordUsername(profile.username)
-                    preferences.setDiscordAvatarUrl(profile.avatarUrl.orEmpty())
                     testResult = true
                 } else {
                     authError = "No se pudo verificar el perfil de Discord"
@@ -436,6 +445,7 @@ internal fun DiscordSettingsScreen(
                             onClick = {
                                 preferences.clearDiscordSession()
                                 testResult = null
+                                scope.launch(Dispatchers.IO) { preferences.flush() }
                             },
                         ) {
                             Text(stringResource("logout"))

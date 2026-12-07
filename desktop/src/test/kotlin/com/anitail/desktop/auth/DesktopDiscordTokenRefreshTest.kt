@@ -1,5 +1,6 @@
 package com.anitail.desktop.auth
 
+import com.anitail.desktop.security.DesktopSecureStore
 import com.anitail.desktop.security.SecureSecretsStore
 import com.anitail.desktop.security.SensitiveKeys
 import com.anitail.desktop.storage.DesktopPreferences
@@ -25,14 +26,6 @@ class DesktopDiscordTokenRefreshTest {
         override fun clearAll() {
             map.clear()
         }
-    }
-
-    private fun awaitCondition(timeoutMs: Long = 2_000L, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (!condition() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10)
-        }
-        assertTrue(condition(), "Timed out waiting for async preference persistence")
     }
 
     @Test
@@ -77,10 +70,8 @@ class DesktopDiscordTokenRefreshTest {
             prefs.setDiscordAvatarUrl("https://cdn.discordapp.com/avatars/1/a.png")
             prefs.flush()
 
-            awaitCondition {
-                secureStore.get(SensitiveKeys.DISCORD_TOKEN) == "acc_token" &&
-                    secureStore.get(SensitiveKeys.DISCORD_REFRESH_TOKEN) == "ref_token"
-            }
+            assertEquals("acc_token", secureStore.get(SensitiveKeys.DISCORD_TOKEN))
+            assertEquals("ref_token", secureStore.get(SensitiveKeys.DISCORD_REFRESH_TOKEN))
 
             val reloaded = DesktopPreferences.createForTest(tempFile, secureStore)
             assertEquals("acc_token", reloaded.discordToken.value)
@@ -92,11 +83,6 @@ class DesktopDiscordTokenRefreshTest {
             reloaded.clearDiscordSession()
             reloaded.flush()
 
-            awaitCondition {
-                secureStore.get(SensitiveKeys.DISCORD_TOKEN) == null &&
-                    secureStore.get(SensitiveKeys.DISCORD_REFRESH_TOKEN) == null
-            }
-
             assertEquals("", reloaded.discordToken.value)
             assertEquals("", reloaded.discordRefreshToken.value)
             assertEquals(0L, reloaded.discordTokenExpiryEpochMillis.value)
@@ -107,6 +93,41 @@ class DesktopDiscordTokenRefreshTest {
             assertEquals(null, secureStore.get(SensitiveKeys.DISCORD_REFRESH_TOKEN))
         } finally {
             Files.deleteIfExists(tempFile)
+        }
+    }
+
+    @Test
+    fun `FileBackedSecureStore persists atomically across restarts and falls back when primary cipher fails`() {
+        val tempDir = Files.createTempDirectory("anitail-secure-store-test")
+        val prefsFile = tempDir.resolve("prefs.json")
+        val storeFile = tempDir.resolve("secure_secrets.json")
+        val keyFile = tempDir.resolve("secure_master.key")
+        try {
+            val store = DesktopSecureStore.createFileBackedStoreForTest(
+                storeFile = storeFile,
+                keyFile = keyFile,
+                failPrimaryCipher = true,
+            )
+            val prefs = DesktopPreferences.createForTest(prefsFile, store)
+            prefs.setDiscordToken("fallback_acc")
+            prefs.setDiscordRefreshToken("fallback_ref")
+            prefs.flush()
+
+            val reloadedStore = DesktopSecureStore.createFileBackedStoreForTest(
+                storeFile = storeFile,
+                keyFile = keyFile,
+                failPrimaryCipher = true,
+            )
+            val reloadedPrefs = DesktopPreferences.createForTest(prefsFile, reloadedStore)
+            assertEquals("fallback_acc", reloadedPrefs.discordToken.value)
+            assertEquals("fallback_ref", reloadedPrefs.discordRefreshToken.value)
+        } finally {
+            Files.deleteIfExists(storeFile)
+            Files.deleteIfExists(storeFile.resolveSibling("secure_secrets.json.tmp"))
+            Files.deleteIfExists(keyFile)
+            Files.deleteIfExists(keyFile.resolveSibling("secure_master.key.tmp"))
+            Files.deleteIfExists(prefsFile)
+            Files.deleteIfExists(tempDir)
         }
     }
 }

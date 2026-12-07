@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
 import java.security.SecureRandom
 import java.util.Base64
@@ -34,11 +35,26 @@ object DesktopSecureStore {
 
     private fun selectCipher(): SecretCipher {
         val osName = System.getProperty("os.name").orEmpty().lowercase()
+        val aesFallback = AesFileCipher(DesktopPaths.appDataDir().resolve("secure_master.key"))
         return if (osName.contains("win")) {
-            DpapiCipher
+            FallbackSecretCipher(primary = DpapiCipher, fallback = aesFallback)
         } else {
-            AesFileCipher(DesktopPaths.appDataDir().resolve("secure_master.key"))
+            aesFallback
         }
+    }
+
+    internal fun createFileBackedStoreForTest(
+        storeFile: Path,
+        keyFile: Path,
+        failPrimaryCipher: Boolean = false,
+    ): SecureSecretsStore {
+        val aes = AesFileCipher(keyFile)
+        val cipher: SecretCipher = if (failPrimaryCipher) {
+            FallbackSecretCipher(primary = FailingCipher, fallback = aes)
+        } else {
+            aes
+        }
+        return FileBackedSecureStore(cipher = cipher, storeFile = storeFile)
     }
 }
 
@@ -159,7 +175,9 @@ private class FileBackedSecureStore(
         val isNewFile = !Files.exists(storeFile)
         val json = JSONObject()
         entries.forEach { (key, value) -> json.put(key, value) }
-        Files.writeString(storeFile, json.toString(2), StandardCharsets.UTF_8)
+        val tempFile = storeFile.resolveSibling("${storeFile.fileName}.tmp")
+        Files.writeString(tempFile, json.toString(2), StandardCharsets.UTF_8)
+        moveAtomically(tempFile, storeFile)
         if (isNewFile) {
             setOwnerOnlyPermissions(storeFile)
         }
@@ -169,6 +187,32 @@ private class FileBackedSecureStore(
 private interface SecretCipher {
     fun encrypt(plain: ByteArray): ByteArray
     fun decrypt(cipherText: ByteArray): ByteArray
+}
+
+private class FallbackSecretCipher(
+    private val primary: SecretCipher,
+    private val fallback: SecretCipher,
+) : SecretCipher {
+    override fun encrypt(plain: ByteArray): ByteArray =
+        try {
+            primary.encrypt(plain)
+        } catch (err: Exception) {
+            println("[DesktopSecureStore] Primary cipher encrypt failed (${err.message}), falling back")
+            fallback.encrypt(plain)
+        }
+
+    override fun decrypt(cipherText: ByteArray): ByteArray =
+        try {
+            primary.decrypt(cipherText)
+        } catch (_: Exception) {
+            fallback.decrypt(cipherText)
+        }
+}
+
+private object FailingCipher : SecretCipher {
+    override fun encrypt(plain: ByteArray): ByteArray = error("Simulated primary cipher failure")
+
+    override fun decrypt(cipherText: ByteArray): ByteArray = error("Simulated primary cipher failure")
 }
 
 private object DpapiCipher : SecretCipher {
@@ -212,9 +256,19 @@ private class AesFileCipher(
 
         val newKey = ByteArray(32)
         secureRandom.nextBytes(newKey)
-        Files.write(keyFile, newKey)
+        val tempFile = keyFile.resolveSibling("${keyFile.fileName}.tmp")
+        Files.write(tempFile, newKey)
+        moveAtomically(tempFile, keyFile)
         setOwnerOnlyPermissions(keyFile)
         return newKey
+    }
+}
+
+private fun moveAtomically(source: Path, target: Path) {
+    runCatching {
+        Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }.getOrElse {
+        Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
     }
 }
 

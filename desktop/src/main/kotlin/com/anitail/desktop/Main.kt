@@ -760,6 +760,7 @@ private fun FrameWindowScope.AniTailDesktopApp(
                     onTokenRefreshed = { access, refresh ->
                         preferences.setDiscordToken(access)
                         if (refresh.isNotBlank()) preferences.setDiscordRefreshToken(refresh)
+                        preferences.flush()
                     },
                     expiryEpochMillisProvider = { preferences.discordTokenExpiryEpochMillis.value },
                     tokenRefresher = { failed ->
@@ -772,13 +773,14 @@ private fun FrameWindowScope.AniTailDesktopApp(
                 discordRPC = rpc
                 discordRpcController = com.anitail.desktop.rpc.DesktopPlayerRpcController(rpc)
             }
-            if (preferences.discordToken.value.isNotBlank()) {
+            if (preferences.discordToken.value.isNotBlank() || preferences.discordRefreshToken.value.isNotBlank()) {
                 kotlinx.coroutines.withContext(Dispatchers.IO) {
                     val profile = DesktopDiscordService.fetchProfileWithAutoRefresh(preferences)
                     if (profile != null) {
                         preferences.setDiscordName(profile.name)
                         preferences.setDiscordUsername(profile.username)
                         preferences.setDiscordAvatarUrl(profile.avatarUrl.orEmpty())
+                        preferences.flush()
                     }
                 }
             }
@@ -810,6 +812,7 @@ private fun FrameWindowScope.AniTailDesktopApp(
 
     LaunchedEffect(
         enableDiscordRPC,
+        discordToken,
         playerState.isPlaying,
         currentSongId,
         currentArtistThumbnail,
@@ -818,8 +821,13 @@ private fun FrameWindowScope.AniTailDesktopApp(
     ) {
         val controller = discordRpcController ?: return@LaunchedEffect
         val item = playerState.currentItem
-        if (!enableDiscordRPC || !playerState.isPlaying || item == null) {
+        if (!enableDiscordRPC || discordToken.isBlank() || !playerState.isPlaying || item == null) {
             controller.clearActivity()
+            if (discordToken.isBlank()) {
+                withContext(Dispatchers.IO) {
+                    discordRPC?.closeRPC()
+                }
+            }
             return@LaunchedEffect
         }
 

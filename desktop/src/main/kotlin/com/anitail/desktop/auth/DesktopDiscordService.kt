@@ -187,10 +187,12 @@ object DesktopDiscordService {
                 preferences.setDiscordToken(refreshed.accessToken)
                 preferences.setDiscordRefreshToken(nextRefresh)
                 preferences.setDiscordTokenExpiryEpochMillis(nextExpiry)
+                preferences.flush()
                 return DesktopRefreshOutcome.Refreshed(refreshed.copy(refreshToken = nextRefresh))
             }.onFailure { err ->
                 if (err is DiscordInvalidTokenException) {
                     preferences.clearDiscordSession()
+                    preferences.flush()
                     return DesktopRefreshOutcome.InvalidToken
                 }
                 lastRefreshFailureAt = System.currentTimeMillis()
@@ -285,11 +287,16 @@ object DesktopDiscordService {
 
     fun fetchProfileWithAutoRefresh(preferences: DesktopPreferences): DiscordProfile? {
         var token = preferences.discordToken.value.trim()
-        if (token.isBlank()) return null
-
         val expiry = preferences.discordTokenExpiryEpochMillis.value
         val refresh = preferences.discordRefreshToken.value.trim()
-        if (shouldRefreshProactively(System.currentTimeMillis(), expiry) && refresh.isNotBlank()) {
+        if (token.isBlank()) {
+            if (refresh.isBlank()) return null
+            token = when (val out = refreshStoredToken(preferences, failedAccessToken = null)) {
+                is DesktopRefreshOutcome.Refreshed -> out.result.accessToken
+                is DesktopRefreshOutcome.InvalidToken,
+                is DesktopRefreshOutcome.TransientFailure -> return null
+            }
+        } else if (shouldRefreshProactively(System.currentTimeMillis(), expiry) && refresh.isNotBlank()) {
             when (val out = refreshStoredToken(preferences, failedAccessToken = null)) {
                 is DesktopRefreshOutcome.Refreshed -> token = out.result.accessToken
                 is DesktopRefreshOutcome.InvalidToken -> return null
@@ -307,6 +314,7 @@ object DesktopDiscordService {
                             is ProfileFetchOutcome.Success -> retry.profile
                             is ProfileFetchOutcome.Unauthorized -> {
                                 preferences.clearDiscordSession()
+                                preferences.flush()
                                 null
                             }
                             is ProfileFetchOutcome.TransientError -> null
@@ -314,6 +322,7 @@ object DesktopDiscordService {
                     }
                     is DesktopRefreshOutcome.InvalidToken -> {
                         preferences.clearDiscordSession()
+                        preferences.flush()
                         null
                     }
                     is DesktopRefreshOutcome.TransientFailure -> null
