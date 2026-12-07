@@ -35,8 +35,8 @@ jobs:
           set -e
 
           extract_version() {
-            # Regex updated to support single (') and double (") quotes
-            grep -oP "packageVersion\s*=\s*['\"]\K[^'\"]+" desktop/build.gradle.kts | head -n1 || true
+            # Regex updated to support single (') and double (") quotes and appVersion/packageVersion
+            grep -oP "(?:packageVersion|appVersion)\s*=\s*['\"]\K[^'\"]+" desktop/build.gradle.kts | head -n1 || true
           }
 
           normalize_tag() {
@@ -81,7 +81,7 @@ jobs:
           fi
 
           # 4. Check for Git Changes (Push event)
-          PREVIOUS_VERSION="$(git diff HEAD^ HEAD -- desktop/build.gradle.kts | grep -oP "packageVersion\s*=\s*['\"]\K[^'\"]+" | head -n1 || true)"
+          PREVIOUS_VERSION="$(git show HEAD^:desktop/build.gradle.kts 2>/dev/null | grep -oP "(?:packageVersion|appVersion)\s*=\s*['\"]\K[^'\"]+" | head -n1 || true)"
 
           if [ -z "$PREVIOUS_VERSION" ] || [ "$PREVIOUS_VERSION" != "$CURRENT_VERSION" ]; then
             RELEASE_TAG="$(normalize_tag "$CURRENT_VERSION")"
