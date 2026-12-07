@@ -216,6 +216,15 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.time.Duration.Companion.seconds
 
+internal fun shouldPromoteForegroundOnStartCommand(action: String?): Boolean =
+    when (action) {
+        Intent.ACTION_MEDIA_BUTTON,
+        ACTION_PLAY_PAUSE,
+        ACTION_NEXT,
+        ACTION_PREV -> true
+        else -> false
+    }
+
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @AndroidEntryPoint
 class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListener.Callback {
@@ -1607,6 +1616,10 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
   @RequiresApi(Build.VERSION_CODES.O)
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (shouldPromoteForegroundOnStartCommand(intent?.action)) {
+      showMediaNotification(forceForeground = true)
+    }
+
     if (intent?.action == null) {
       return super.onStartCommand(intent, flags, startId)
     }
@@ -1693,6 +1706,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   private var lastArtworkUrl: String? = null
   private var lastPostedNotification: PostedNotificationSnapshot? = null
   private var artworkJob: Job? = null
+  private var idleForegroundCleanupJob: Job? = null
 
   private val openAppPendingIntent: PendingIntent by lazy {
     PendingIntent.getActivity(
@@ -1750,10 +1764,70 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     )
   }
 
-  private fun showMediaNotification() {
-    if (!this::player.isInitialized || !this::mediaSession.isInitialized) return
+  private fun buildForegroundBootstrapNotification(): Notification {
+    ensureForegroundChannelExists()
+    val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_ani)
+        .setContentTitle(getString(R.string.music_player))
+        .setContentIntent(openAppPendingIntent)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .setPriority(NotificationCompat.PRIORITY_LOW)
+        .setSilent(true)
+        .setOnlyAlertOnce(true)
+    if (this::mediaSession.isInitialized) {
+      builder.setStyle(MediaStyleNotificationHelper.MediaStyle(mediaSession))
+    }
+    return builder.build()
+  }
+
+  private fun scheduleIdleForegroundCleanup() {
+    idleForegroundCleanupJob?.cancel()
+    idleForegroundCleanupJob = scope.launch {
+      delay(2_000L)
+      if (
+          this@MusicService::player.isInitialized &&
+          player.playbackState == STATE_IDLE &&
+          !player.playWhenReady &&
+          isForegroundService
+      ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+          @Suppress("DEPRECATION")
+          stopForeground(true)
+        }
+        isForegroundService = false
+        lastPostedNotification = null
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        notificationManager?.cancel(NOTIFICATION_ID)
+      }
+    }
+  }
+
+  private fun showMediaNotification(forceForeground: Boolean = false) {
+    if (!this::player.isInitialized || !this::mediaSession.isInitialized) {
+      if (forceForeground) {
+        if (startForegroundSafely(buildForegroundBootstrapNotification())) {
+          isForegroundService = true
+        }
+        scheduleIdleForegroundCleanup()
+      }
+      return
+    }
 
     if (player.playbackState == STATE_IDLE) {
+      if (forceForeground) {
+        ensureForegroundChannelExists()
+        val bootstrapNotification = buildForegroundBootstrapNotification()
+        if (startForegroundSafely(bootstrapNotification)) {
+          isForegroundService = true
+        }
+        lastPostedNotification = null
+        scheduleIdleForegroundCleanup()
+        return
+      }
+
+      idleForegroundCleanupJob?.cancel()
       val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
       notificationManager?.cancel(NOTIFICATION_ID)
       lastPostedNotification = null
@@ -1769,6 +1843,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       return
     }
 
+    idleForegroundCleanupJob?.cancel()
     ensureForegroundChannelExists()
 
     val currentMetadata = player.currentMetadata ?: currentMediaMetadata.value
@@ -1787,7 +1862,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
 
     val matchingArtwork = if (artworkUrl != null && artworkUrl == lastArtworkUrl) lastArtworkBitmap else null
-    buildAndPostNotification(title, artist, isPlaying, matchingArtwork)
+    buildAndPostNotification(title, artist, isPlaying, matchingArtwork, forceForeground = forceForeground)
 
     if (!artworkUrl.isNullOrBlank() && artworkUrl != lastArtworkUrl) {
       artworkJob?.cancel()
@@ -1821,13 +1896,15 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       artist: String,
       isPlaying: Boolean,
       artwork: Bitmap?,
+      forceForeground: Boolean = false,
   ) {
     val isFavorite = currentSong.value?.song?.let { song ->
       if (song.isEpisode) song.inLibrary != null else song.liked
     } == true
 
     val validArtwork = artwork?.takeIf { !it.isRecycled }
-    val targetInForeground = isForegroundService || isPlaying
+    val needsForeground = isPlaying || forceForeground
+    val targetInForeground = isForegroundService || needsForeground
     val snapshot =
         PostedNotificationSnapshot(
             title = title,
@@ -1837,7 +1914,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
             artworkGenerationId = validArtwork?.generationId ?: 0,
             inForeground = targetInForeground,
         )
-    if (snapshot == lastPostedNotification) {
+    if (!forceForeground && snapshot == lastPostedNotification) {
       return
     }
 
@@ -1884,11 +1961,9 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     val notification = builder.build()
     val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
 
-    if (isPlaying) {
-      if (!isForegroundService) {
-        if (startForegroundSafely(notification)) {
-          isForegroundService = true
-        }
+    if (needsForeground && (!isForegroundService || forceForeground)) {
+      if (startForegroundSafely(notification)) {
+        isForegroundService = true
       } else {
         notificationManager?.notify(NOTIFICATION_ID, notification)
       }
@@ -2948,6 +3023,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     widgetStaticCache = null
     stopPeriodicWidgetUpdates()
     widgetUpdateJob?.cancel()
+    idleForegroundCleanupJob?.cancel()
     stopPeriodicScrobbleCheck()
 
     if (dataStore.get(PersistentQueueKey, true)) {
@@ -2989,7 +3065,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = mediaSession
 
   override fun onUpdateNotification(session: MediaSession, startForeground: Boolean) {
-    showMediaNotification()
+    showMediaNotification(forceForeground = startForeground)
   }
 
   inner class MusicBinder : Binder() {
@@ -3070,6 +3146,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       closeAudioEffectSession()
     }
 
+    idleForegroundCleanupJob?.cancel()
     val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
     notificationManager?.cancel(NOTIFICATION_ID)
     lastPostedNotification = null

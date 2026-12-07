@@ -593,8 +593,8 @@ class MainActivity : AppCompatActivity() {
                     val focusManager = LocalFocusManager.current
                     val density = LocalDensity.current
                     val windowsInsets = WindowInsets.systemBars
-                    val bottomInset = with(density) { windowsInsets.getBottom(density).toDp() }
-                    val bottomInsetDp = WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
+                    val bottomInset = with(density) { windowsInsets.getBottom(density).toDp().coerceAtLeast(0.dp) }
+                    val bottomInsetDp = WindowInsets.systemBars.asPaddingValues().calculateBottomPadding().coerceAtLeast(0.dp)
 
                     val navController = rememberNavController()
                     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -723,12 +723,12 @@ class MainActivity : AppCompatActivity() {
                             playerBottomSheetState.isDismissed,
                             useNewMiniPlayerDesign
                         ) {
-                            var bottom = bottomInset
-                            if (shouldShowNavigationBar) bottom += activeNavHeight
+                            var bottom = bottomInset.coerceAtLeast(0.dp)
+                            if (shouldShowNavigationBar) bottom += activeNavHeight.coerceAtLeast(0.dp)
                             if (!playerBottomSheetState.isDismissed) bottom += MiniPlayerHeight + (if (useNewMiniPlayerDesign) MiniPlayerBottomSpacing else 0.dp)
                             windowsInsets
                                 .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
-                                .add(WindowInsets(top = AppBarHeight, bottom = bottom))
+                                .add(WindowInsets(top = AppBarHeight, bottom = bottom.coerceAtLeast(0.dp)))
                         }
 
                     appBarScrollBehavior(

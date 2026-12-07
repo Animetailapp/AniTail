@@ -33,11 +33,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -101,8 +101,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
@@ -178,6 +180,29 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.seconds
+
+internal fun resolveLyricsContentPadding(
+    statusBarTop: Dp,
+    maxHeight: Dp,
+    hasBoundedHeight: Boolean,
+): PaddingValues {
+    val safeStatusBarTop =
+        if (statusBarTop.isSpecified && statusBarTop.value.isFinite()) {
+            statusBarTop.coerceAtLeast(0.dp)
+        } else {
+            0.dp
+        }
+    val safeMaxHeight =
+        if (hasBoundedHeight && maxHeight.isSpecified && maxHeight.value.isFinite()) {
+            maxHeight.coerceIn(0.dp, 4096.dp)
+        } else {
+            0.dp
+        }
+    return PaddingValues(
+        top = safeStatusBarTop + (safeMaxHeight / 3),
+        bottom = safeMaxHeight / 2,
+    )
+}
 
 /**
  * A composable function that displays lyrics for the currently playing song.
@@ -798,10 +823,15 @@ fun OriginalLyrics(
             LazyColumn(
                 state = lazyListState,
                 contentPadding =
-                    WindowInsets.systemBars
-                        .only(WindowInsetsSides.Top)
-                        .add(WindowInsets(top = maxHeight / 3, bottom = maxHeight / 2))
-                        .asPaddingValues(),
+                    resolveLyricsContentPadding(
+                        statusBarTop =
+                            WindowInsets.systemBars
+                                .only(WindowInsetsSides.Top)
+                                .asPaddingValues()
+                                .calculateTopPadding(),
+                        maxHeight = maxHeight,
+                        hasBoundedHeight = constraints.hasBoundedHeight,
+                    ),
                 modifier =
                     Modifier
                         .fadingEdge(vertical = 64.dp)
