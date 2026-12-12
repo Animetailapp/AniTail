@@ -78,7 +78,7 @@ dependencies {
     implementation(libs.jmdns)
     implementation("org.xerial:sqlite-jdbc:3.55.0.0")
     implementation("com.google.api-client:google-api-client:2.9.4")
-    implementation("com.google.oauth-client:google-oauth-client-jetty:1.39.0")
+    implementation("com.google.oauth-client:google-oauth-client-jetty:1.40.0")
     implementation("com.google.http-client:google-http-client-gson:2.2.1")
     implementation(libs.google.api.services.drive)
     implementation(libs.google.auth.library.oauth2.http)
